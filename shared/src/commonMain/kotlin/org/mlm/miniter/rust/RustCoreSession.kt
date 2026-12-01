@@ -58,6 +58,23 @@ expect class RustCoreSession {
     fun durationUs(): Long
     fun predictedSpeedCurveDurationUs(clipId: String, keyframesJson: String): Long
 
+    /// Register raw font bytes for overlay shaping, under a family alias the
+    /// preview addresses. Null when the bytes are not a usable font.
+    fun registerPreviewFont(bytes: ByteArray): String?
+
+    /// Shape overlay text into outline commands: `[min_x f32][min_y f32][max_x f32]
+    /// [max_y f32][count u32]` then `[tag u8][f32 x][f32 y]` per command, y-down,
+    /// px, origin at the first line's baseline start. `align` is 0 left, 1 centre,
+    /// 2 right.
+    fun shapePreviewText(
+        text: String,
+        family: String?,
+        size: Float,
+        bold: Boolean,
+        italic: Boolean,
+        align: Int,
+    ): ByteArray
+
     companion object {
         fun fromJson(json: String): RustCoreSession
         fun probeAudio(path: String): String

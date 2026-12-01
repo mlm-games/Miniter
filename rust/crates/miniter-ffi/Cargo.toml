@@ -10,6 +10,7 @@ description = "UniFFI/wasm-bindgen FFI."
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
+repose-text.workspace = true
 miniter-domain.workspace = true
 miniter-usecases.workspace = true
 miniter-audio.workspace = true

@@ -2275,6 +2275,7 @@ dependencies = [
  "miniter-render-plan",
  "miniter-usecases",
  "oporus",
+ "repose-text",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",

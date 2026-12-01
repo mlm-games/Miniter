@@ -1,27 +1,15 @@
 package org.mlm.miniter.engine
 
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import org.mlm.miniter.platform.PlatformFileSystem
 import org.mlm.miniter.platform.synchronized as platformSynchronized
 import org.mlm.miniter.rust.RustCoreSession
 import org.mlm.miniter.rust.WasmEditorHandle
-
-@Serializable
-private data class WasmCompositeFramePayload(
-    val width: Int,
-    val height: Int,
-    val rgbaBase64: String,
-    val ptsUs: Long = 0,
-)
-
-private val compositePayloadJson = Json { ignoreUnknownKeys = true }
+import org.mlm.miniter.rust.readU32Le
+import org.mlm.miniter.rust.toByteArray
 
 actual class PlatformFrameGrabber actual constructor() {
     private val mutex = Mutex()
@@ -68,7 +56,6 @@ actual class PlatformFrameGrabber actual constructor() {
         compositeHandle = WasmEditorHandle.fromJson(projectJson)
     }
 
-    @OptIn(ExperimentalEncodingApi::class)
     actual suspend fun grabCompositeFrame(
         timestampUs: Long,
         width: Int,
@@ -78,18 +65,23 @@ actual class PlatformFrameGrabber actual constructor() {
     ): ImageData? = withContext(Dispatchers.Default) {
         val handle = compositeHandle ?: return@withContext null
         try {
-            val payload = compositePayloadJson.decodeFromString<WasmCompositeFramePayload>(
-                handle.renderPreviewFrame(
-                    timestampUs.toDouble(),
-                    width.toDouble(),
-                    height.toDouble(),
-                    hardwareAcceleration,
-                    ignoreCropClipId ?: "",
-                )
+            // Binary frame: [width u32][height u32][rgba]. The JSON/base64
+            // envelope this replaced carried 4/3 the pixels and a JSON parse per
+            // frame; the JS helper moves the typed array in one pass.
+            val typed = handle.renderPreviewFrameBytes(
+                timestampUs.toDouble(),
+                width.toDouble(),
+                height.toDouble(),
+                hardwareAcceleration,
+                ignoreCropClipId ?: "",
             )
-            val pixels = Base64.decode(payload.rgbaBase64)
-            if (pixels.size == payload.width * payload.height * 4) {
-                ImageData.create(payload.width, payload.height, pixels)
+            val bytes = typed.toByteArray()
+            if (bytes.size < 8) return@withContext null
+            val frameWidth = bytes.readU32Le(0)
+            val frameHeight = bytes.readU32Le(4)
+            val pixels = bytes.copyOfRange(8, bytes.size)
+            if (pixels.size == frameWidth * frameHeight * 4) {
+                ImageData.create(frameWidth, frameHeight, pixels)
             } else {
                 null
             }

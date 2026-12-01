@@ -134,6 +134,20 @@ actual class RustCoreSession private constructor(
         handle.setPlayheadUs(us.toDouble())
     }
 
+    actual fun registerPreviewFont(bytes: ByteArray): String? =
+        handle.registerPreviewFont(Base64.encode(bytes))
+
+    actual fun shapePreviewText(
+        text: String,
+        family: String?,
+        size: Float,
+        bold: Boolean,
+        italic: Boolean,
+        align: Int,
+    ): ByteArray =
+        handle.shapePreviewText(text, family, size.toDouble(), bold, italic, align.toDouble())
+            .toByteArray()
+
     actual fun renderPlanAtPlayhead(width: Int, height: Int): String =
         handle.renderPlanAtPlayhead(width.toDouble(), height.toDouble())
 

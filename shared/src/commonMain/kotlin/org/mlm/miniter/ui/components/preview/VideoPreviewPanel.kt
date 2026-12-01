@@ -23,6 +23,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -258,6 +262,38 @@ private fun clipTransformModifier(
     rotationZ = tv.rot
 }
 
+/**
+ * The filters the platform can draw exactly, on the surface that shows the
+ * video: the colour matrix of the enabled ones, and the clip's opacity. The
+ * composite route draws the rest.
+ */
+private fun surfaceEffectsModifier(
+    filters: List<RustVideoEffectSnapshot>,
+    clipOpacity: Float,
+): Modifier {
+    var modifier: Modifier = Modifier
+    // A colour matrix is a paint filter, not a layer property: apply it by
+    // drawing the content into an offscreen layer that carries the filter.
+    val matrix = colorMatrixOf(filters.map { it.filter })
+    if (matrix != null) {
+        val filter = ColorFilter.colorMatrix(matrix)
+        modifier = modifier.drawWithCache {
+            val paint = Paint().apply { colorFilter = filter }
+            onDrawWithContent {
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, size), paint)
+                    drawContent()
+                    canvas.restore()
+                }
+            }
+        }
+    }
+    if (clipOpacity < 0.999f) {
+        modifier = modifier.graphicsLayer { alpha = clipOpacity.coerceIn(0f, 1f) }
+    }
+    return modifier
+}
+
 private fun findTransformFilter(filters: List<RustVideoEffectSnapshot>): RustTransformFilterSnapshot? {
     return filters
         .filter { it.enabled }
@@ -300,6 +336,7 @@ fun EditorVideoPreview(
     val settingsRepository: SettingsRepository<AppSettings> = koinInject()
     val settings by settingsRepository.flow.collectAsState(settingsRepository.schema.default)
     val store: RustProjectStore = koinInject()
+    val previewSession = remember(store) { store.currentSessionOrNull() }
     val playerState = rememberVideoPlayerState()
 
     val visibleMedia = remember(snapshot, playheadMs) {
@@ -386,18 +423,13 @@ fun EditorVideoPreview(
     // only for what neither can do: stacked videos, filters, masks, blend, or
     // opacity - and it is drawn ON TOP of the surface, so asking for it when it
     // is not needed covers a crisp frame with a soft one.
-    // Text and subtitle overlays stay on this route on purpose: the panel's
-    // Compose text is a transparent interaction layer, so the composite is the
-    // only thing that draws them. Replacing that needs a real text renderer,
-    // not a routing decision.
-    val hasOverlayText = visibleMedia.any { it is VisibleMedia.Text || it is VisibleMedia.Subtitle }
+    // Overlay text is shaped by the Rust text stack and drawn here as paths, so
+    // it no longer holds a scene on the composite route.
     val nativeRouteSuffices = videosByZ.size <= 1 &&
-        !hasOverlayText &&
         videosByZ.none { video ->
             video.masks.isNotEmpty() ||
-                video.opacity < 0.999f ||
                 video.blendMode != RustBlendMode.Normal ||
-                video.filters.any { it.enabled }
+                video.filters.any { it.enabled && filterNeedsRust(it.filter) }
         }
     // A surface that cannot show the video leaves the composite as the only
     // path that can, so it stays until the surface is ready.
@@ -852,6 +884,10 @@ fun EditorVideoPreview(
     val fullRenderWidth = if (exportWidth > 0) exportWidth else contentArea.width.toInt().coerceAtLeast(1)
     val fullRenderHeight = if (exportHeight > 0) exportHeight else contentArea.height.toInt().coerceAtLeast(1)
     val renderTimestampUs = playheadMs * 1000L
+    // Overlay glyph sizes are project pixels; scale them to the content box so a
+    // title on a 4K project is the same size on a phone preview.
+    val overlayScale = overlayScaleFor(exportHeight, contentArea.height)
+    val subtitleOverlays = visibleMedia.filterIsInstance<VisibleMedia.Subtitle>()
 
     val scene by store.scene.collectAsState()
     val previewCanvas = PixelSize(fullRenderWidth, fullRenderHeight)
@@ -1013,7 +1049,8 @@ fun EditorVideoPreview(
                                     playerState = playerState,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .then(clipTransformModifier(primaryDisplay, viewportSize)),
+                                        .then(clipTransformModifier(primaryDisplay, viewportSize))
+                                        .then(surfaceEffectsModifier(primaryVideo?.filters.orEmpty(), primaryVideo?.opacity ?: 1f)),
                                 )
                             }
                         }
@@ -1054,41 +1091,35 @@ fun EditorVideoPreview(
                             textOverlay.style.positionX to textOverlay.style.positionY
                         )
                         val latestTextSize by rememberUpdatedState(textOverlay.style.fontSize)
-                        var layout by remember(textOverlay.id, textOverlay.text, style) { mutableStateOf<TextLayoutResult?>(null) }
+                        var overlayBox by remember(textOverlay.id, textOverlay.text, style) {
+                            mutableStateOf(IntSize.Zero)
+                        }
                         val textSelected = textOverlay.id == selectedClipId && !isPlaying
 
-                        Text(
+                        ShapedTextOverlay(
                             text = textOverlay.text,
-                            color = Color.Transparent,
-                            fontSize = style.fontSize.sp,
-                            fontFamily = resolveFontFamily(style.fontFamily),
-                            fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal,
-                            fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal,
-                            textAlign = TextAlign.Start,
-                            onTextLayout = { layout = it },
+                            style = style,
+                            scalePx = overlayScale,
+                            session = previewSession,
+                            selected = textSelected,
+                            // While the Rust composite owns the route it draws the
+                            // words itself: keep this box as the drag target only.
+                            interactionOnly = compositeIsFresh && wantsComposite,
                             modifier = Modifier
                                 .wrapContentSize(Alignment.TopStart)
+                                .onSizeChanged { overlayBox = it }
                                 .offset {
                                     val cw = contentArea.width.toInt()
                                     val ch = contentArea.height.toInt()
                                     val anchorX = (style.positionX * cw + contentArea.left).toInt()
                                     val anchorY = (style.positionY * ch + contentArea.top).toInt()
-                                    val tw = layout?.size?.width ?: 0
-                                    val th = layout?.size?.height ?: 0
                                     val ox = when (style.alignment) {
                                         RustTextAlignment.Left -> 0
-                                        RustTextAlignment.Center -> -tw / 2
-                                        RustTextAlignment.Right -> -tw
+                                        RustTextAlignment.Center -> -overlayBox.width / 2
+                                        RustTextAlignment.Right -> -overlayBox.width
                                     }
-                                    IntOffset(anchorX + ox, anchorY - th / 2)
+                                    IntOffset(anchorX + ox, anchorY - overlayBox.height / 2)
                                 }
-                                .then(
-                                    if (textSelected) {
-                                        Modifier.border(1.dp, Color.White.copy(alpha = 0.5f))
-                                    } else {
-                                        Modifier
-                                    }
-                                )
                                 .pointerInput(textOverlay.id, isPlaying, contentArea) {
                                     if (isPlaying) return@pointerInput
                                     awaitEachGesture {
@@ -1130,6 +1161,30 @@ fun EditorVideoPreview(
                                 },
                         )
                     }
+                    }
+
+                    subtitleOverlays.forEach { subtitle ->
+                        var subtitleBox by remember(subtitle.id, subtitle.text) {
+                            mutableStateOf(IntSize.Zero)
+                        }
+                        ShapedSubtitleOverlay(
+                            text = subtitle.text,
+                            scalePx = overlayScale,
+                            session = previewSession,
+                            interactionOnly = compositeIsFresh && wantsComposite,
+                            modifier = Modifier
+                                .onSizeChanged { subtitleBox = it }
+                                .offset {
+                                    val anchor = subtitleAnchorOffset(
+                                        contentArea = contentArea,
+                                        contentWidth = contentArea.width,
+                                        contentHeight = contentArea.height,
+                                        boxWidth = subtitleBox.width.toFloat(),
+                                        boxHeight = subtitleBox.height.toFloat(),
+                                    )
+                                    IntOffset(anchor.x.toInt(), anchor.y.toInt())
+                                },
+                        )
                     }
 
                     if (canEditCrop && cropEditing) {
@@ -2025,12 +2080,4 @@ private fun mirroredTangent(dragged: Offset, opposite: RustMaskPoint): RustMaskP
     return RustMaskPoint(-dragged.x / length * oppositeLength, -dragged.y / length * oppositeLength)
 }
 
-private fun resolveFontFamily(fontFamily: String): FontFamily = when {
-    fontFamily.equals("sans-serif", ignoreCase = true) -> FontFamily.SansSerif
-    fontFamily.equals("serif", ignoreCase = true) -> FontFamily.Serif
-    fontFamily.equals("monospace", ignoreCase = true) -> FontFamily.Monospace
-    fontFamily.equals("cursive", ignoreCase = true) -> FontFamily.Cursive
-    fontFamily.equals("default", ignoreCase = true) -> FontFamily.Default
-    // For font file paths, falls back to default (runtime font loading needs platform-specific code)
-    else -> FontFamily.Default
-}
+

@@ -181,6 +181,8 @@ impl EditorStateHandle {
     }
 }
 
+pub mod preview_text;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native_ffi {
     use super::*;
@@ -462,6 +464,37 @@ mod native_ffi {
             }
         })?;
         Ok(format!("{meta:?}"))
+    }
+
+    /// Register raw font bytes for overlay shaping, under a family alias the
+    /// preview can address. Returns the alias, or None when the bytes are not a
+    /// usable font.
+    #[uniffi::export]
+    pub fn register_preview_font(bytes: Vec<u8>) -> Option<String> {
+        preview_text::register_font(&bytes)
+    }
+
+    /// Shape preview overlay text into outline commands: `[min_x f32][min_y f32]
+    /// [max_x f32][max_y f32][count u32]` then `[tag u8][f32 x][f32 y]` per
+    /// command, y-down, px, origin at the first line's baseline start. `align` is
+    /// 0 left, 1 centre, 2 right.
+    #[uniffi::export]
+    pub fn shape_preview_text(
+        text: String,
+        family: Option<String>,
+        size: f32,
+        bold: bool,
+        italic: bool,
+        align: u8,
+    ) -> Vec<u8> {
+        preview_text::shape_text(
+            &text,
+            family.as_deref(),
+            size,
+            bold,
+            italic,
+            preview_text::PreviewTextAlign::from_code(align),
+        )
     }
 
     #[uniffi::export]
@@ -1009,6 +1042,32 @@ mod web_ffi {
                 .map_err(|e| JsValue::from_str(&format!("Serialize error: {e}")))
         }
 
+        /// Frame bytes: `[width u32 LE][height u32 LE][rgba]`. The base64 JSON
+        /// envelope costs 4/3 the pixels and a JSON parse per preview frame, so
+        /// this is the transport the Kotlin side uses.
+        #[wasm_bindgen(js_name = renderPreviewFrameBytes)]
+        pub fn render_preview_frame_bytes(
+            &self,
+            timestamp_us: f64,
+            width: u32,
+            height: u32,
+            hardware_acceleration: bool,
+            ignore_crop_clip_id: Option<String>,
+        ) -> Result<Uint8Array, JsValue> {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&width.to_le_bytes());
+            bytes.extend_from_slice(&height.to_le_bytes());
+            bytes.extend_from_slice(&self.render_preview_frame_rgba(
+                timestamp_us,
+                width,
+                height,
+                hardware_acceleration,
+                ignore_crop_clip_id,
+            )?);
+            Ok(Uint8Array::from(&bytes[..]))
+        }
+
+        /// The same frame in the base64 JSON envelope, for callers that want it.
         #[wasm_bindgen(js_name = renderPreviewFrame)]
         pub fn render_preview_frame(
             &self,
@@ -1018,18 +1077,13 @@ mod web_ffi {
             hardware_acceleration: bool,
             ignore_crop_clip_id: Option<String>,
         ) -> Result<String, JsValue> {
-            let state = self.0.0.lock().map_err(|_| JsValue::from_str("Lock poisoned"))?;
-            let ignore_crop_clip_id = ignore_crop_clip_id.filter(|id| !id.is_empty());
-            let rgba = miniter_media_native::wasm_export::render_preview_frame(
-                &state.project,
-                timestamp_us as i64,
+            let rgba = self.render_preview_frame_rgba(
+                timestamp_us,
                 width,
                 height,
                 hardware_acceleration,
-                ignore_crop_clip_id.as_deref(),
-                &mut registered_file_content,
-            )
-            .map_err(|e| JsValue::from_str(&format!("Media error: {e}")))?;
+                ignore_crop_clip_id,
+            )?;
             let frame = WasmFrameData {
                 width,
                 height,
@@ -1038,6 +1092,61 @@ mod web_ffi {
             };
             serde_json::to_string(&frame)
                 .map_err(|e| JsValue::from_str(&format!("Serialize error: {e}")))
+        }
+
+        fn render_preview_frame_rgba(
+            &self,
+            timestamp_us: f64,
+            width: u32,
+            height: u32,
+            hardware_acceleration: bool,
+            ignore_crop_clip_id: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            let state = self.0.0.lock().map_err(|_| JsValue::from_str("Lock poisoned"))?;
+            let ignore_crop_clip_id = ignore_crop_clip_id.filter(|id| !id.is_empty());
+            miniter_media_native::wasm_export::render_preview_frame(
+                &state.project,
+                timestamp_us as i64,
+                width,
+                height,
+                hardware_acceleration,
+                ignore_crop_clip_id.as_deref(),
+                &mut registered_file_content,
+            )
+            .map_err(|e| JsValue::from_str(&format!("Media error: {e}")))
+        }
+
+        /// Register raw font bytes for overlay shaping (see the native twin).
+        /// Font bytes arrive base64, the convention every other byte-carrying
+        /// wasm entry point here uses.
+        #[wasm_bindgen(js_name = registerPreviewFont)]
+        pub fn register_preview_font(&self, bytes_base64: String) -> Option<String> {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(bytes_base64)
+                .ok()?;
+            preview_text::register_font(&bytes)
+        }
+
+        /// Shape preview overlay text into outline commands (see the native twin).
+        #[wasm_bindgen(js_name = shapePreviewText)]
+        pub fn shape_preview_text(
+            &self,
+            text: String,
+            family: Option<String>,
+            size: f64,
+            bold: bool,
+            italic: bool,
+            align: u8,
+        ) -> Result<Uint8Array, JsValue> {
+            let stream = preview_text::shape_text(
+                &text,
+                family.as_deref(),
+                size as f32,
+                bold,
+                italic,
+                preview_text::PreviewTextAlign::from_code(align),
+            );
+            Ok(Uint8Array::from(&stream[..]))
         }
 
         #[wasm_bindgen(js_name = predictedSpeedCurveDurationUs)]

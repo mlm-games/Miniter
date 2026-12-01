@@ -14,6 +14,8 @@ import org.mlm.miniter.ffi.exportProjectJson as nativeExportProjectJson
 import org.mlm.miniter.ffi.extractThumbnail as nativeExtractThumbnail
 import org.mlm.miniter.ffi.extractThumbnails as nativeExtractThumbnails
 import org.mlm.miniter.ffi.extractWaveform as nativeExtractWaveform
+import org.mlm.miniter.ffi.registerPreviewFont as nativeRegisterPreviewFont
+import org.mlm.miniter.ffi.shapePreviewText as nativeShapePreviewText
 import org.mlm.miniter.ffi.probeAudio as nativeProbeAudio
 import org.mlm.miniter.ffi.probeVideo as nativeProbeVideo
 import org.mlm.miniter.ffi.subtitleTextAt as nativeSubtitleTextAt
@@ -86,6 +88,19 @@ actual class RustCoreSession private constructor(
 
     actual fun predictedSpeedCurveDurationUs(clipId: String, keyframesJson: String): Long =
         handle.predictedSpeedCurveDurationUs(clipId, keyframesJson)
+
+    actual fun registerPreviewFont(bytes: ByteArray): String? =
+        nativeRegisterPreviewFont(bytes)
+
+    actual fun shapePreviewText(
+        text: String,
+        family: String?,
+        size: Float,
+        bold: Boolean,
+        italic: Boolean,
+        align: Int,
+    ): ByteArray =
+        nativeShapePreviewText(text, family, size, bold, italic, align.toUByte())
 
     actual companion object {
         actual fun fromJson(json: String): RustCoreSession =
