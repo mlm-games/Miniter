@@ -2239,6 +2239,7 @@ version = "0.1.10"
 dependencies = [
  "log",
  "miniter-domain",
+ "rusty_mp3",
  "symphonia",
  "symphonia-adapter-oporus",
  "thiserror",
@@ -3643,6 +3644,12 @@ checksum = "99277b8dcb73a794d7084ee17fa4953ac9845b568d350ceede534fa2984a631e"
 dependencies = [
  "rusty_h264-common",
 ]
+
+[[package]]
+name = "rusty_mp3"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1741bfe603a47c4bb263f00d4f8d65a97ae4a970a26287f1c38ff00aa9a52ae"
 
 [[package]]
 name = "rustybuzz"

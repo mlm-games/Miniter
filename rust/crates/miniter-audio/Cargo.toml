@@ -20,5 +20,6 @@ symphonia = { workspace = true, features = [
     "wav",
 ] }
 symphonia-adapter-oporus.workspace = true
+rusty_mp3.workspace = true
 thiserror.workspace = true
 log.workspace = true
