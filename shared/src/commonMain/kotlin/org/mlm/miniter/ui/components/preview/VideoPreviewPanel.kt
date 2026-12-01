@@ -378,6 +378,33 @@ fun EditorVideoPreview(
     var audioPlayerReady by remember { mutableStateOf(false) }
     val audioPlayerState = rememberVideoPlayerState()
 
+    val hasVideoLayer = videosByZ.isNotEmpty()
+    val surfaceReady = canPlayPrimary && lastLoadedPath == primaryVideoPath
+
+    // The native player already shows one plain video clip, hardware decoded,
+    // and Compose draws the text overlays on top of it. The Rust composite is
+    // only for what neither can do: stacked videos, filters, masks, blend, or
+    // opacity - and it is drawn ON TOP of the surface, so asking for it when it
+    // is not needed covers a crisp frame with a soft one.
+    // Text and subtitle overlays stay on this route on purpose: the panel's
+    // Compose text is a transparent interaction layer, so the composite is the
+    // only thing that draws them. Replacing that needs a real text renderer,
+    // not a routing decision.
+    val hasOverlayText = visibleMedia.any { it is VisibleMedia.Text || it is VisibleMedia.Subtitle }
+    val nativeRouteSuffices = videosByZ.size <= 1 &&
+        !hasOverlayText &&
+        videosByZ.none { video ->
+            video.masks.isNotEmpty() ||
+                video.opacity < 0.999f ||
+                video.blendMode != RustBlendMode.Normal ||
+                video.filters.any { it.enabled }
+        }
+    // A surface that cannot show the video leaves the composite as the only
+    // path that can, so it stays until the surface is ready.
+    val wantsComposite =
+        !nativeRouteSuffices || (hasVideoLayer && !surfaceReady)
+
+
     var visualScale by remember { mutableFloatStateOf(initialVisualScale) }
     var visualTranslateX by remember { mutableFloatStateOf(initialVisualTranslateX) }
     var visualTranslateY by remember { mutableFloatStateOf(initialVisualTranslateY) }
@@ -832,22 +859,22 @@ fun EditorVideoPreview(
         viewportSize.width.coerceAtLeast(1),
         viewportSize.height.coerceAtLeast(1),
     )
-    // Both dimensions and total pixels are bounded, so a preview never
-    // allocates an export-sized buffer. Playback fits the viewport; a paused
-    // frame still renders at project resolution for crisp scrubbing.
+    // The buffer is never bigger than the surface it is drawn into, and a paused
+    // frame supersamples it so the platform scales down rather than up.
     val previewSize = if (isPlaying) {
         choosePreviewSize(
             canvas = previewCanvas,
             viewport = previewViewport,
-            maxLongEdgePx = PLAYBACK_RENDER_MAX_WIDTH,
+            maxLongEdgePx = PLAYBACK_MAX_LONG_EDGE,
             maxPixels = PLAYBACK_MAX_PIXELS,
         )
     } else {
         choosePreviewSize(
             canvas = previewCanvas,
             viewport = previewViewport,
-            maxLongEdgePx = PAUSED_RENDER_MAX_EDGE,
+            maxLongEdgePx = PAUSED_MAX_LONG_EDGE,
             maxPixels = PAUSED_MAX_PIXELS,
+            supersample = PREVIEW_SUPERSAMPLE,
         )
     }
 
@@ -869,18 +896,38 @@ fun EditorVideoPreview(
         compositePlayheadUs = frame.timeUs
     }
 
-    var presentationEpoch by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(
+    // The epoch marks what invalidates a displayed frame: the scene, the
+    // viewport, the playback route, the chain inputs. It must NOT follow the
+    // playhead, or every tick would drop the frame still being rendered and
+    // playback would fall behind and stall.
+    val epochCounter = remember { longArrayOf(0L) }
+    val presentationEpoch = remember(
         scene,
         previewSize,
-        renderTimestampUs,
         visibleMedia,
         isPlaying,
         cropEditing,
         selectedClipId,
         settings.hardwareAccelerationEnabled,
     ) {
-        if (scene == null || visibleMedia.isEmpty()) {
+        epochCounter[0] += 1L
+        epochCounter[0]
+    }
+
+    LaunchedEffect(
+        scene,
+        previewSize,
+        presentationEpoch,
+        renderTimestampUs,
+        visibleMedia,
+        isPlaying,
+        cropEditing,
+        selectedClipId,
+        settings.hardwareAccelerationEnabled,
+        wantsComposite,
+        surfaceReady,
+    ) {
+        if (scene == null || visibleMedia.isEmpty() || !wantsComposite) {
             if (!isPlaying) {
                 compositeFrame = null
                 compositePlayheadUs = Long.MIN_VALUE
@@ -888,7 +935,6 @@ fun EditorVideoPreview(
             previewQueue.invalidate()
             return@LaunchedEffect
         }
-        presentationEpoch += 1L
         previewQueue.submit(
             CompositeRequest(
                 scene = scene ?: return@LaunchedEffect,
@@ -906,8 +952,6 @@ fun EditorVideoPreview(
     val compositeIsFresh = compositeBitmap != null &&
         (!isPlaying || renderTimestampUs - compositePlayheadUs <= PLAYBACK_FRAME_MAX_LAG_US)
     val thumbnailBitmap = remember(thumbnailFallback) { thumbnailFallback?.toImageBitmap() }
-    val hasVideoLayer = videosByZ.isNotEmpty()
-    val surfaceReady = canPlayPrimary && lastLoadedPath == primaryVideoPath
 
     val transformModifier = Modifier
         .fillMaxSize()
@@ -1181,10 +1225,11 @@ fun EditorVideoPreview(
     }
 }
 
-private const val PLAYBACK_RENDER_MAX_WIDTH = 640
-private const val PLAYBACK_MAX_PIXELS = 240_000
-private const val PAUSED_RENDER_MAX_EDGE = 1920
-private const val PAUSED_MAX_PIXELS = 2_073_600
+private const val PLAYBACK_MAX_LONG_EDGE = 1280
+private const val PLAYBACK_MAX_PIXELS = 1_048_576
+private const val PAUSED_MAX_LONG_EDGE = 2560
+private const val PAUSED_MAX_PIXELS = 4_194_304
+private const val PREVIEW_SUPERSAMPLE = 2
 
 private const val PLAYBACK_FRAME_MAX_LAG_US = 150_000L
 

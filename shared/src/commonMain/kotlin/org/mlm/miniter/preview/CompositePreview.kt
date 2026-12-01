@@ -238,24 +238,37 @@ class CompositePreviewQueue(
     }
 }
 
-/** Fit the project inside the viewport, bounded in both dimensions and in
- *  total pixels, so a preview never allocates an export-sized buffer. */
+/**
+ * Size a preview buffer.
+ *
+ * The buffer is never larger than the display surface it is drawn into
+ * ([viewport]) — that only wastes work and is upscaled again — and never larger
+ * than [canvas], the project itself. [supersample] draws it finer than the
+ * display surface so the platform scales it down instead of up: the paused
+ * frame uses 2x for crisp scrubbing, playback uses 1x. The ceilings are sanity
+ * bounds for pathological projects, not the thing that sizes a normal frame.
+ */
 fun choosePreviewSize(
     canvas: PixelSize,
     viewport: PixelSize,
     maxLongEdgePx: Int = 1280,
     maxPixels: Int = 1_048_576,
+    supersample: Int = 1,
 ): PixelSize {
     require(maxLongEdgePx > 0)
     require(maxPixels > 0)
 
-    val scale = minOf(
+    val fit = minOf(
         1.0,
         viewport.width.toDouble() / canvas.width,
         viewport.height.toDouble() / canvas.height,
+    )
+    val ceiling = minOf(
+        1.0,
         maxLongEdgePx.toDouble() / maxOf(canvas.width, canvas.height),
         kotlin.math.sqrt(maxPixels.toDouble() / canvas.area.toDouble()),
     )
+    val scale = minOf(fit * supersample.coerceAtLeast(1), ceiling)
 
     return PixelSize(
         width = kotlin.math.floor(canvas.width * scale).toInt().coerceAtLeast(1),
