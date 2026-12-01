@@ -1,0 +1,264 @@
+package org.mlm.miniter.preview
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.mlm.miniter.engine.ImageData
+import org.mlm.miniter.engine.PlatformFrameGrabber
+import kotlinx.coroutines.Dispatchers
+
+/** Which scene a frame belongs to: a session, and a revision within it. */
+data class SceneVersion(
+    val session: Long,
+    val revision: Long,
+)
+
+/**
+ * One published scene: the immutable project JSON captured when the revision
+ * was published, so a preview frame never re-serializes the project to find out
+ * whether it changed.
+ */
+data class PreviewScene(
+    val version: SceneVersion,
+    val projectJson: String,
+)
+
+/** Buffer dimensions, in pixels. */
+data class PixelSize(
+    val width: Int,
+    val height: Int,
+) {
+    init {
+        require(width > 0 && height > 0)
+    }
+
+    val area: Long
+        get() = width.toLong() * height.toLong()
+}
+
+/** Everything a rendered frame is identified by, for accept/reject decisions. */
+data class FrameIdentity(
+    val scene: SceneVersion,
+    val presentationEpoch: Long,
+    val size: PixelSize,
+    val playing: Boolean,
+)
+
+data class CompositeRequest(
+    val scene: PreviewScene,
+    val presentationEpoch: Long,
+    val timeUs: Long,
+    val size: PixelSize,
+    val playing: Boolean,
+    val hardwareAcceleration: Boolean = true,
+    val ignoreCropClipId: String? = null,
+) {
+    init {
+        require(timeUs >= 0)
+    }
+
+    val identity = FrameIdentity(
+        scene = scene.version,
+        presentationEpoch = presentationEpoch,
+        size = size,
+        playing = playing,
+    )
+}
+
+data class CompositedFrame(
+    val identity: FrameIdentity,
+    val timeUs: Long,
+    val image: ImageData,
+)
+
+/** One implementation of "render a composite frame", backed by the real thing. */
+interface CompositeBackend {
+    suspend fun render(request: CompositeRequest): ImageData?
+
+    fun release()
+}
+
+/**
+ * The existing renderer: Rust, through [PlatformFrameGrabber], with the
+ * transport it already has (CPU pixels in an [ImageData], copied once at the
+ * boundary). Not a GPU path; that is a later, separately owned change.
+ */
+class ExistingRustCompositeBackend : CompositeBackend {
+    private val grabber = PlatformFrameGrabber()
+    private var loadedScene: SceneVersion? = null
+
+    override suspend fun render(request: CompositeRequest): ImageData? {
+        if (loadedScene != request.scene.version) {
+            grabber.openProject(request.scene.projectJson)
+            loadedScene = request.scene.version
+        }
+        return grabber.grabCompositeFrame(
+            timestampUs = request.timeUs,
+            width = request.size.width,
+            height = request.size.height,
+            hardwareAcceleration = request.hardwareAcceleration,
+            ignoreCropClipId = request.ignoreCropClipId,
+        )
+    }
+
+    override fun release() {
+        grabber.release()
+        loadedScene = null
+    }
+}
+
+/**
+ * One worker, at most one render in flight and one pending wake-up.
+ *
+ * The two jobs the old preview loop conflated are separated here:
+ * publication decides whether a finished frame may be shown (an old scene,
+ * viewport or seek must never reach the screen), while the worker runs the
+ * render to completion, because a synchronous native render cannot be
+ * interrupted by a coroutine timeout.
+ *
+ * Acceptance rules, per [submit]'s caller state:
+ * - paused or scrubbing: only the newest request may publish;
+ * - playing: a request slightly older than the newest still publishes, within
+ *   [maxPlaybackLagUs], so a renderer slower than the tick rate does not spin
+ *   forever while publishing nothing;
+ * - a seek, edit, resize or playback-route change bumps the presentation epoch,
+ *   and everything from the previous epoch is dropped.
+ */
+class CompositePreviewQueue(
+    ownerScope: CoroutineScope,
+    private val backend: CompositeBackend,
+    private val maxPlaybackLagUs: Long = 100_000L,
+    private val maxPreviewPixels: Long = 1_048_576L,
+) {
+    init {
+        require(maxPlaybackLagUs >= 0)
+        require(maxPreviewPixels > 0)
+    }
+
+    private val pending = Channel<Unit>(Channel.CONFLATED)
+
+    private var wanted: CompositeRequest? = null
+    private var requestSerial = 0L
+    private var closed = false
+
+    private val _frame = MutableStateFlow<CompositedFrame?>(null)
+    val frame: StateFlow<CompositedFrame?> = _frame.asStateFlow()
+
+    private val _error = MutableStateFlow<Throwable?>(null)
+    val error: StateFlow<Throwable?> = _error.asStateFlow()
+
+    private val worker = ownerScope.launch {
+        try {
+            for (signal in pending) {
+                val request = wanted ?: continue
+                val serialAtStart = requestSerial
+
+                val image = try {
+                    withContext(Dispatchers.Default) { backend.render(request) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (wanted?.identity == request.identity) {
+                        _error.value = failure
+                    }
+                    null
+                } ?: continue
+
+                val newest = wanted ?: continue
+
+                // A different scene, viewport, epoch or playback route: drop.
+                if (request.identity != newest.identity) continue
+                if (request.playing != newest.playing) continue
+
+                val previous = _frame.value
+                val acceptable = if (!newest.playing) {
+                    serialAtStart == requestSerial
+                } else {
+                    val notInFuture = request.timeUs <= newest.timeUs
+                    val withinLag = newest.timeUs - request.timeUs <= maxPlaybackLagUs
+                    val movesForward = previous == null ||
+                        previous.identity != request.identity ||
+                        request.timeUs >= previous.timeUs
+                    notInFuture && withinLag && movesForward
+                }
+
+                if (acceptable) {
+                    _frame.value = CompositedFrame(
+                        identity = request.identity,
+                        timeUs = request.timeUs,
+                        image = image,
+                    )
+                    _error.value = null
+                }
+            }
+        } finally {
+            backend.release()
+        }
+    }
+
+    /** Ask for a frame. Caller owns [CompositeRequest]; re-requesting the same
+     *  identity at a new time re-renders it. */
+    fun submit(request: CompositeRequest) {
+        check(!closed && worker.isActive)
+        require(request.size.area <= maxPreviewPixels)
+
+        val old = wanted
+        if (old?.identity != request.identity || old?.playing != request.playing) {
+            _frame.value = null
+            _error.value = null
+        }
+
+        wanted = request
+        requestSerial += 1
+        check(pending.trySend(Unit).isSuccess)
+    }
+
+    /** Invalidate what is shown: seek, project change, viewport change, route
+     *  change. */
+    fun invalidate() {
+        wanted = null
+        requestSerial += 1
+        _frame.value = null
+        _error.value = null
+    }
+
+    suspend fun closeAndJoin() {
+        if (!closed) {
+            closed = true
+            invalidate()
+            pending.close()
+        }
+        withContext(NonCancellable) { worker.join() }
+    }
+}
+
+/** Fit the project inside the viewport, bounded in both dimensions and in
+ *  total pixels, so a preview never allocates an export-sized buffer. */
+fun choosePreviewSize(
+    canvas: PixelSize,
+    viewport: PixelSize,
+    maxLongEdgePx: Int = 1280,
+    maxPixels: Int = 1_048_576,
+): PixelSize {
+    require(maxLongEdgePx > 0)
+    require(maxPixels > 0)
+
+    val scale = minOf(
+        1.0,
+        viewport.width.toDouble() / canvas.width,
+        viewport.height.toDouble() / canvas.height,
+        maxLongEdgePx.toDouble() / maxOf(canvas.width, canvas.height),
+        kotlin.math.sqrt(maxPixels.toDouble() / canvas.area.toDouble()),
+    )
+
+    return PixelSize(
+        width = kotlin.math.floor(canvas.width * scale).toInt().coerceAtLeast(1),
+        height = kotlin.math.floor(canvas.height * scale).toInt().coerceAtLeast(1),
+    )
+}

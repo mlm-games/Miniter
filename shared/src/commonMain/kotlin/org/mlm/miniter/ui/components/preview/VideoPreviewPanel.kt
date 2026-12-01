@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -46,9 +47,14 @@ import io.github.kdroidfilter.composemediaplayer.rememberVideoPlayerState
 import io.github.mlmgames.settings.core.SettingsRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.mlm.miniter.editor.RustProjectStore
+import org.mlm.miniter.preview.CompositePreviewQueue
+import org.mlm.miniter.preview.CompositeRequest
+import org.mlm.miniter.preview.ExistingRustCompositeBackend
+import org.mlm.miniter.preview.PixelSize
+import org.mlm.miniter.preview.choosePreviewSize
 import org.mlm.miniter.editor.model.*
 import org.mlm.miniter.engine.ImageData
 import org.mlm.miniter.rust.RustCoreSession
@@ -366,8 +372,7 @@ fun EditorVideoPreview(
     var playerReady by remember { mutableStateOf(false) }
     var compositeFrame by remember { mutableStateOf<ImageData?>(null) }
     var compositePlayheadUs by remember { mutableLongStateOf(Long.MIN_VALUE) }
-    var playbackRenderEnabled by remember { mutableStateOf(true) }
-    val compositeRenderLock = remember { Mutex() }
+    var previewFailure by remember { mutableStateOf<String?>(null) }
     var audioFileDurationMs by remember { mutableLongStateOf(0L) }
     var lastLoadedAudioPath by remember { mutableStateOf<String?>(null) }
     var audioPlayerReady by remember { mutableStateOf(false) }
@@ -819,69 +824,82 @@ fun EditorVideoPreview(
 
     val fullRenderWidth = if (exportWidth > 0) exportWidth else contentArea.width.toInt().coerceAtLeast(1)
     val fullRenderHeight = if (exportHeight > 0) exportHeight else contentArea.height.toInt().coerceAtLeast(1)
-    val playbackRenderWidth = minOf(fullRenderWidth, PLAYBACK_RENDER_MAX_WIDTH)
-    val playbackRenderHeight = maxOf(
-        1,
-        (playbackRenderWidth.toLong() * fullRenderHeight / fullRenderWidth.coerceAtLeast(1)).toInt(),
-    )
-
     val renderTimestampUs = playheadMs * 1000L
+
+    val scene by store.scene.collectAsState()
+    val previewCanvas = PixelSize(fullRenderWidth, fullRenderHeight)
+    val previewViewport = PixelSize(
+        viewportSize.width.coerceAtLeast(1),
+        viewportSize.height.coerceAtLeast(1),
+    )
+    // Both dimensions and total pixels are bounded, so a preview never
+    // allocates an export-sized buffer. Playback fits the viewport; a paused
+    // frame still renders at project resolution for crisp scrubbing.
+    val previewSize = if (isPlaying) {
+        choosePreviewSize(
+            canvas = previewCanvas,
+            viewport = previewViewport,
+            maxLongEdgePx = PLAYBACK_RENDER_MAX_WIDTH,
+            maxPixels = PLAYBACK_MAX_PIXELS,
+        )
+    } else {
+        choosePreviewSize(
+            canvas = previewCanvas,
+            viewport = previewViewport,
+            maxLongEdgePx = PAUSED_RENDER_MAX_EDGE,
+            maxPixels = PAUSED_MAX_PIXELS,
+        )
+    }
+
+    val previewScope = rememberCoroutineScope()
+    val previewQueue = remember {
+        CompositePreviewQueue(previewScope, ExistingRustCompositeBackend())
+    }
+    DisposableEffect(previewQueue) {
+        onDispose { previewScope.launch { previewQueue.closeAndJoin() } }
+    }
+    val composited by previewQueue.frame.collectAsState()
+    val previewError by previewQueue.error.collectAsState()
+    LaunchedEffect(previewError) {
+        previewFailure = previewError?.let { "Preview render failed: ${it.message ?: it::class.simpleName}" }
+    }
+    LaunchedEffect(composited) {
+        val frame = composited ?: return@LaunchedEffect
+        compositeFrame = frame.image
+        compositePlayheadUs = frame.timeUs
+    }
+
+    var presentationEpoch by remember { mutableLongStateOf(0L) }
     LaunchedEffect(
+        scene,
+        previewSize,
         renderTimestampUs,
-        snapshot,
         visibleMedia,
         isPlaying,
-        playbackRenderEnabled,
         cropEditing,
         selectedClipId,
-        fullRenderWidth,
-        fullRenderHeight,
         settings.hardwareAccelerationEnabled,
     ) {
-        if (snapshot == null || visibleMedia.isEmpty()) {
+        if (scene == null || visibleMedia.isEmpty()) {
             if (!isPlaying) {
                 compositeFrame = null
                 compositePlayheadUs = Long.MIN_VALUE
             }
+            previewQueue.invalidate()
             return@LaunchedEffect
         }
-        if (isPlaying && !playbackRenderEnabled) return@LaunchedEffect
-
-        val width = if (isPlaying) playbackRenderWidth else fullRenderWidth
-        val height = if (isPlaying) playbackRenderHeight else fullRenderHeight
-        val ignoreCropClipId = if (cropEditing) selectedClipId else null
-
-        if (isPlaying) {
-            if (!compositeRenderLock.tryLock()) return@LaunchedEffect
-        } else {
-            compositeRenderLock.lock()
-        }
-        try {
-            val started = TimeSource.Monotonic.markNow()
-            val frame = store.renderPreviewFrame(
-                timestampUs = renderTimestampUs,
-                width = width,
-                height = height,
+        presentationEpoch += 1L
+        previewQueue.submit(
+            CompositeRequest(
+                scene = scene ?: return@LaunchedEffect,
+                presentationEpoch = presentationEpoch,
+                timeUs = renderTimestampUs,
+                size = previewSize,
+                playing = isPlaying,
                 hardwareAcceleration = settings.hardwareAccelerationEnabled,
-                ignoreCropClipId = ignoreCropClipId,
+                ignoreCropClipId = if (cropEditing) selectedClipId else null,
             )
-            val elapsedMs = started.elapsedNow().inWholeMilliseconds
-            if (frame != null) {
-                compositeFrame = frame
-                compositePlayheadUs = renderTimestampUs
-            }
-            if (isPlaying && elapsedMs > PLAYBACK_RENDER_BUDGET_MS) {
-                playbackRenderEnabled = false
-            }
-        } finally {
-            compositeRenderLock.unlock()
-        }
-    }
-
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            playbackRenderEnabled = true
-        }
+        )
     }
 
     val compositeBitmap = remember(compositeFrame) { compositeFrame?.toImageBitmap() }
@@ -954,6 +972,18 @@ fun EditorVideoPreview(
                                         .then(clipTransformModifier(primaryDisplay, viewportSize)),
                                 )
                             }
+                        }
+
+                        previewFailure?.let { failure ->
+                            Text(
+                                failure,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFFB4A4),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .background(Color(0xCC1A1A1A))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
 
                         if (compositeBitmap != null && compositeIsFresh) {
@@ -1152,8 +1182,9 @@ fun EditorVideoPreview(
 }
 
 private const val PLAYBACK_RENDER_MAX_WIDTH = 640
-
-private const val PLAYBACK_RENDER_BUDGET_MS = 40L
+private const val PLAYBACK_MAX_PIXELS = 240_000
+private const val PAUSED_RENDER_MAX_EDGE = 1920
+private const val PAUSED_MAX_PIXELS = 2_073_600
 
 private const val PLAYBACK_FRAME_MAX_LAG_US = 150_000L
 
