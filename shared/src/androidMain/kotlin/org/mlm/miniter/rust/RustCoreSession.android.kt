@@ -136,7 +136,7 @@ actual class RustCoreSession private constructor(
             return ImageData.create(
                 width = frame.width.toInt(),
                 height = frame.height.toInt(),
-                pixels = frame.rgba.copyOf(),
+                pixels = frame.rgba,
             )
         }
 
@@ -145,7 +145,7 @@ actual class RustCoreSession private constructor(
                 ImageData.create(
                     width = frame.width.toInt(),
                     height = frame.height.toInt(),
-                    pixels = frame.rgba.copyOf(),
+                    pixels = frame.rgba,
                 )
             }
         }
@@ -165,7 +165,7 @@ actual class RustCoreSession private constructor(
             return ImageData.create(
                 width = frame.width.toInt(),
                 height = frame.height.toInt(),
-                pixels = frame.rgba.copyOf(),
+                pixels = frame.rgba,
             )
         }
 

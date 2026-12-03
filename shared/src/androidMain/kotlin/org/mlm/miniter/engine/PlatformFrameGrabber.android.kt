@@ -83,7 +83,7 @@ actual class PlatformFrameGrabber {
                 hardwareAcceleration,
                 ignoreCropClipId,
             )
-            ImageData.create(frame.width.toInt(), frame.height.toInt(), frame.rgba.copyOf())
+            ImageData.create(frame.width.toInt(), frame.height.toInt(), frame.rgba)
         } catch (_: Exception) {
             null
         }

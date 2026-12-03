@@ -65,9 +65,9 @@ actual class PlatformFrameGrabber actual constructor() {
     ): ImageData? = withContext(Dispatchers.Default) {
         val handle = compositeHandle ?: return@withContext null
         try {
-            // Binary frame: [width u32][height u32][rgba]. The JSON/base64
+            // Binary frame: [width u32][height u32][rgba]. The base64 JSON
             // envelope this replaced carried 4/3 the pixels and a JSON parse per
-            // frame; the JS helper moves the typed array in one pass.
+            // frame; the typed array now moves in one pass.
             val typed = handle.renderPreviewFrameBytes(
                 timestampUs.toDouble(),
                 width.toDouble(),

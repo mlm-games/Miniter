@@ -105,12 +105,15 @@ private fun scale1(factor: Float): Matrix {
     }
 }
 
+/** BT.709 luminance weights, shared by the saturation and grayscale matrices. */
+private val LUMA = floatArrayOf(0.2126f, 0.7152f, 0.0722f)
+
 private fun saturation(factor: Float): Matrix {
     if (factor == 0f) return grayscale()
     val inv = 1f - factor
-    val lr = 0.213f * inv
-    val lg = 0.715f * inv
-    val lb = 0.072f * inv
+    val lr = LUMA[0] * inv
+    val lg = LUMA[1] * inv
+    val lb = LUMA[2] * inv
     return floatArrayOf(
         lr + factor, lg, lb, 0f, 0f,
         lr, lg + factor, lb, 0f, 0f,
@@ -120,9 +123,9 @@ private fun saturation(factor: Float): Matrix {
 }
 
 private fun grayscale(): Matrix = floatArrayOf(
-    0.2126f, 0.7152f, 0.0722f, 0f, 0f,
-    0.2126f, 0.7152f, 0.0722f, 0f, 0f,
-    0.2126f, 0.7152f, 0.0722f, 0f, 0f,
+    LUMA[0], LUMA[1], LUMA[2], 0f, 0f,
+    LUMA[0], LUMA[1], LUMA[2], 0f, 0f,
+    LUMA[0], LUMA[1], LUMA[2], 0f, 0f,
     0f, 0f, 0f, 1f, 0f,
 )
 
@@ -135,35 +138,16 @@ private fun hueRotate(degrees: Float): Matrix {
     val angle = degrees * (kotlin.math.PI.toFloat() / 180f)
     val cos = kotlin.math.cos(angle)
     val sin = kotlin.math.sin(angle)
-    // Normalised grey axis u = (1, 1, 1) / sqrt(3).
-    val s = 1f / kotlin.math.sqrt(3f)
-    val ux = s; val uy = s; val uz = s
-    // R = I cos + sin [u]x + (1 - cos) u u^T, embedded in a 4x5 matrix.
-    val cross = floatArrayOf(
-        0f, -uz, uy, 0f,
-        uz, 0f, -ux, 0f,
-        -uy, ux, 0f, 0f,
-    )
-    val out = FloatArray(16)
-    val identity3 = floatArrayOf(
-        1f, 0f, 0f,
-        0f, 1f, 0f,
-        0f, 0f, 1f,
-    )
-    for (row in 0 until 3) {
-        for (column in 0 until 3) {
-            out[row * 4 + column] =
-                identity3[row * 3 + column] * cos +
-                    sin * cross[row * 4 + column] +
-                    (1f - cos) *
-                    floatArrayOf(ux, uy, uz)[row] * floatArrayOf(ux, uy, uz)[column]
-        }
-    }
-    out[15] = 1f
+    // Normalised grey axis u = (1, 1, 1) / sqrt(3), so every component is u.
+    val u = 1f / kotlin.math.sqrt(3f)
+    val off = (1f - cos) * u * u
+    val skew = sin * u
+    // R = I cos + sin [u]x + (1 - cos) u u^T, written straight into the 4x5 row
+    // the colour matrix takes.
     return floatArrayOf(
-        out[0], out[1], out[2], 0f, 0f,
-        out[4], out[5], out[6], 0f, 0f,
-        out[8], out[9], out[10], 0f, 0f,
+        cos + off, skew, -skew, 0f, 0f,
+        -skew, cos + off, skew, 0f, 0f,
+        skew, -skew, cos + off, 0f, 0f,
         0f, 0f, 0f, 1f, 0f,
     )
 }
@@ -199,16 +183,6 @@ private fun colorGrade(filter: RustColorGradeFilterSnapshot): Matrix {
     return matrix
 }
 
-private fun pow2(exponent: Float): Float {
-    var result = 1.0
-    var remaining = exponent.toDouble()
-    while (remaining > 0.0) {
-        result *= 2.0
-        remaining -= 1.0
-    }
-    while (remaining < 0.0) {
-        result /= 2.0
-        remaining += 1.0
-    }
-    return result.toFloat()
-}
+/** 2^exponent, for a fractional exposure stop. */
+private fun pow2(exponent: Float): Float =
+    kotlin.math.exp(exponent.toDouble() * kotlin.math.ln(2.0)).toFloat()

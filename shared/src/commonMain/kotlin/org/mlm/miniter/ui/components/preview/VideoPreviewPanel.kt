@@ -961,7 +961,6 @@ fun EditorVideoPreview(
         selectedClipId,
         settings.hardwareAccelerationEnabled,
         wantsComposite,
-        surfaceReady,
     ) {
         if (scene == null || visibleMedia.isEmpty() || !wantsComposite) {
             if (!isPlaying) {
@@ -985,6 +984,10 @@ fun EditorVideoPreview(
     }
 
     val compositeBitmap = remember(compositeFrame) { compositeFrame?.toImageBitmap() }
+    // Who draws the overlay words is one decision, not freshness AND-ed with the
+    // route: while a composited frame is on screen, Rust draws them; otherwise
+    // this panel does, from shaped outlines.
+    val wordsDrawnByComposite = wantsComposite && compositeBitmap != null
     val compositeIsFresh = compositeBitmap != null &&
         (!isPlaying || renderTimestampUs - compositePlayheadUs <= PLAYBACK_FRAME_MAX_LAG_US)
     val thumbnailBitmap = remember(thumbnailFallback) { thumbnailFallback?.toImageBitmap() }
@@ -1104,21 +1107,22 @@ fun EditorVideoPreview(
                             selected = textSelected,
                             // While the Rust composite owns the route it draws the
                             // words itself: keep this box as the drag target only.
-                            interactionOnly = compositeIsFresh && wantsComposite,
+                            interactionOnly = wordsDrawnByComposite,
                             modifier = Modifier
                                 .wrapContentSize(Alignment.TopStart)
                                 .onSizeChanged { overlayBox = it }
                                 .offset {
-                                    val cw = contentArea.width.toInt()
-                                    val ch = contentArea.height.toInt()
-                                    val anchorX = (style.positionX * cw + contentArea.left).toInt()
-                                    val anchorY = (style.positionY * ch + contentArea.top).toInt()
-                                    val ox = when (style.alignment) {
-                                        RustTextAlignment.Left -> 0
-                                        RustTextAlignment.Center -> -overlayBox.width / 2
-                                        RustTextAlignment.Right -> -overlayBox.width
-                                    }
-                                    IntOffset(anchorX + ox, anchorY - overlayBox.height / 2)
+                                    val anchor = overlayAnchorOffset(
+                                        normalizedX = style.positionX,
+                                        normalizedY = style.positionY,
+                                        contentArea = contentArea,
+                                        contentWidth = contentArea.width,
+                                        contentHeight = contentArea.height,
+                                        boxWidth = overlayBox.width.toFloat(),
+                                        boxHeight = overlayBox.height.toFloat(),
+                                        alignment = style.alignment,
+                                    )
+                                    IntOffset(anchor.x.toInt(), anchor.y.toInt())
                                 }
                                 .pointerInput(textOverlay.id, isPlaying, contentArea) {
                                     if (isPlaying) return@pointerInput
@@ -1171,7 +1175,7 @@ fun EditorVideoPreview(
                             text = subtitle.text,
                             scalePx = overlayScale,
                             session = previewSession,
-                            interactionOnly = compositeIsFresh && wantsComposite,
+                            interactionOnly = wordsDrawnByComposite,
                             modifier = Modifier
                                 .onSizeChanged { subtitleBox = it }
                                 .offset {

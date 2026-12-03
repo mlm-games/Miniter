@@ -65,7 +65,10 @@ class ShapedOutline private constructor(
     val boundsWidth: Float get() = maxX - minX
     val boundsHeight: Float get() = maxY - minY
 
-    fun toPath(): Path {
+    /** Parsed once: the command stream is immutable, and a draw runs per frame. */
+    private val path: Path by lazy(LazyThreadSafetyMode.NONE) { parsePath() }
+
+    private fun parsePath(): Path {
         val path = Path()
         var at = 0
         while (at + COMMAND_BYTES <= commands.size) {
@@ -107,6 +110,10 @@ class ShapedOutline private constructor(
             )
         }
     }
+
+    /** The outline, shifted to [origin]. A fresh path per draw: one shared
+     *  instance would be rewritten by every overlay drawing in the same frame. */
+    fun pathAt(origin: Offset): Path = Path().apply { addPath(path, origin) }
 }
 
 private fun ByteArray.f32(at: Int): Float = Float.fromBits(
@@ -264,29 +271,17 @@ private fun DrawScope.drawGlyphs(
     shadow: Boolean,
     origin: Offset,
 ) {
-    val path = outline.toPath()
     if (shadow) {
-        drawPath(shadowOf(path, origin, Offset(1f, 2f)), Color.Black.copy(alpha = 0.55f), style = Fill)
+        drawPath(
+            outline.pathAt(Offset(origin.x + 1f, origin.y + 2f)),
+            Color.Black.copy(alpha = 0.55f),
+            style = Fill,
+        )
     }
     if (outlineColor != null && outlineWidth >= 1f) {
-        drawPath(path.shift(origin), outlineColor, style = Stroke(width = outlineWidth))
+        drawPath(outline.pathAt(origin), outlineColor, style = Stroke(width = outlineWidth))
     }
-    drawPath(path.shift(origin), fill, style = Fill)
-}
-
-private var translatedPath: Path? = null
-
-private fun Path.shift(origin: Offset): Path {
-    val cached = translatedPath ?: Path().also { translatedPath = it }
-    cached.reset()
-    cached.addPath(this, origin)
-    return cached
-}
-
-private fun shadowOf(path: Path, origin: Offset, delta: Offset): Path {
-    val cached = Path()
-    cached.addPath(path, Offset(origin.x + delta.x, origin.y + delta.y))
-    return cached
+    drawPath(outline.pathAt(origin), fill, style = Fill)
 }
 
 /** A burned-in subtitle line at the bottom of the frame. */

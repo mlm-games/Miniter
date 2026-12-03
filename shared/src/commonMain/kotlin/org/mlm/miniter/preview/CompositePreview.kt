@@ -141,10 +141,13 @@ class CompositePreviewQueue(
         require(maxPreviewPixels > 0)
     }
 
-    private val pending = Channel<Unit>(Channel.CONFLATED)
+    /** The request travels through the conflated channel, so the worker holds
+     *  what it renders, and the newest one submitted is published as state (a
+     *  StateFlow is the only thing that is atomic on every target, wasm
+     *  included). The worker therefore never reads a field the owner is writing. */
+    private val pending = Channel<CompositeRequest>(Channel.CONFLATED)
 
-    private var wanted: CompositeRequest? = null
-    private var requestSerial = 0L
+    private val latest = MutableStateFlow<CompositeRequest?>(null)
     private var closed = false
 
     private val _frame = MutableStateFlow<CompositedFrame?>(null)
@@ -155,37 +158,35 @@ class CompositePreviewQueue(
 
     private val worker = ownerScope.launch {
         try {
-            for (signal in pending) {
-                val request = wanted ?: continue
-                val serialAtStart = requestSerial
-
+            for (request in pending) {
                 val image = try {
                     withContext(Dispatchers.Default) { backend.render(request) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    if (wanted?.identity == request.identity) {
-                        _error.value = failure
-                    }
+                    _error.value = failure
                     null
                 } ?: continue
 
-                val newest = wanted ?: continue
-
-                // A different scene, viewport, epoch or playback route: drop.
-                if (request.identity != newest.identity) continue
-                if (request.playing != newest.playing) continue
-
                 val previous = _frame.value
-                val acceptable = if (!newest.playing) {
-                    serialAtStart == requestSerial
-                } else {
-                    val notInFuture = request.timeUs <= newest.timeUs
-                    val withinLag = newest.timeUs - request.timeUs <= maxPlaybackLagUs
-                    val movesForward = previous == null ||
-                        previous.identity != request.identity ||
-                        request.timeUs >= previous.timeUs
-                    notInFuture && withinLag && movesForward
+                val newest = latest.value
+                val acceptable = when {
+                    // A request from a different scene, viewport, epoch or route
+                    // must never reach the screen.
+                    newest == null || newest.identity != request.identity -> false
+                    newest.playing != request.playing -> false
+                    // Paused and scrubbing: only the newest request may show.
+                    !request.playing -> newest.timeUs == request.timeUs
+                    // Continuous playback: a slightly older frame still shows,
+                    // within the lag bound, so a render slower than the tick rate
+                    // does not publish nothing at all.
+                    else -> {
+                        val withinLag = newest.timeUs - request.timeUs <= maxPlaybackLagUs
+                        val movesForward = previous == null ||
+                            previous.identity != request.identity ||
+                            request.timeUs >= previous.timeUs
+                        withinLag && movesForward
+                    }
                 }
 
                 if (acceptable) {
@@ -202,28 +203,24 @@ class CompositePreviewQueue(
         }
     }
 
-    /** Ask for a frame. Caller owns [CompositeRequest]; re-requesting the same
-     *  identity at a new time re-renders it. */
+    /** Ask for a frame. Only the owner calls this, so `lastIdentity` and the
+     *  shown frame are only ever touched from one place. */
     fun submit(request: CompositeRequest) {
         check(!closed && worker.isActive)
         require(request.size.area <= maxPreviewPixels)
 
-        val old = wanted
-        if (old?.identity != request.identity || old?.playing != request.playing) {
+        if (latest.value?.identity != request.identity) {
             _frame.value = null
             _error.value = null
         }
 
-        wanted = request
-        requestSerial += 1
-        check(pending.trySend(Unit).isSuccess)
+        latest.value = request
+        check(pending.trySend(request).isSuccess)
     }
 
-    /** Invalidate what is shown: seek, project change, viewport change, route
-     *  change. */
+    /** Invalidate what is shown: the scene, viewport, epoch or route changed. */
     fun invalidate() {
-        wanted = null
-        requestSerial += 1
+        latest.value = null
         _frame.value = null
         _error.value = null
     }
