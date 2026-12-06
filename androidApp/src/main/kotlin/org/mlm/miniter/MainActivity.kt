@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
         val result = linkedSetOf<Uri>()
 
         when (intent.action) {
-            Intent.ACTION_VIEW -> {
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> {
                 intent.data?.let { result += it }
             }
             Intent.ACTION_SEND -> {
