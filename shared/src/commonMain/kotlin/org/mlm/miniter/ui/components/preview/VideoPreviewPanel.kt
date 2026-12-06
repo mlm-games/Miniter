@@ -64,6 +64,7 @@ import org.mlm.miniter.engine.ImageData
 import org.mlm.miniter.rust.RustCoreSession
 import org.mlm.miniter.engine.toImageBitmap
 import org.mlm.miniter.settings.AppSettings
+import org.mlm.miniter.platform.isWasmPlatform
 import org.mlm.miniter.platform.normalizeMediaUriForPlayback
 import org.mlm.miniter.project.KeyframeParams
 import org.mlm.miniter.project.pixelSize
@@ -432,9 +433,14 @@ fun EditorVideoPreview(
                 video.filters.any { it.enabled && filterNeedsRust(it.filter) }
         }
     // A surface that cannot show the video leaves the composite as the only
-    // path that can, so it stays until the surface is ready.
+    // path that can, so it stays until the surface is ready. On wasm the
+    // surface is a DOM <video> interop element placed behind the Compose
+    // canvas (z-index -1), where this panel's opaque black background covers
+    // it completely, and interop elements do not follow the panel's
+    // graphicsLayer transforms — so the Rust composite is the preview route
+    // there unconditionally. The hidden surface still plays for audio.
     val wantsComposite =
-        !nativeRouteSuffices || (hasVideoLayer && !surfaceReady)
+        isWasmPlatform || !nativeRouteSuffices || (hasVideoLayer && !surfaceReady)
 
 
     var visualScale by remember { mutableFloatStateOf(initialVisualScale) }
@@ -988,8 +994,11 @@ fun EditorVideoPreview(
     // route: while a composited frame is on screen, Rust draws them; otherwise
     // this panel does, from shaped outlines.
     val wordsDrawnByComposite = wantsComposite && compositeBitmap != null
+    // On wasm there is no visible surface underneath to fall back to while a
+    // playback frame is stale, so the last composite frame stays up instead
+    // of flashing to the black background.
     val compositeIsFresh = compositeBitmap != null &&
-        (!isPlaying || renderTimestampUs - compositePlayheadUs <= PLAYBACK_FRAME_MAX_LAG_US)
+        (isWasmPlatform || !isPlaying || renderTimestampUs - compositePlayheadUs <= PLAYBACK_FRAME_MAX_LAG_US)
     val thumbnailBitmap = remember(thumbnailFallback) { thumbnailFallback?.toImageBitmap() }
 
     val transformModifier = Modifier

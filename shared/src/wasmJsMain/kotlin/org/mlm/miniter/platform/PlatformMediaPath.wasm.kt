@@ -32,3 +32,5 @@ actual fun normalizeMediaUriForPlayback(path: String): String {
     if (!path.startsWith("wasm://local/")) return path
     return WasmPlaybackUriCache.resolve(path)
 }
+
+actual val isWasmPlatform: Boolean = true

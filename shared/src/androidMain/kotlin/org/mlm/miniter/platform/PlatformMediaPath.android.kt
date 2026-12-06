@@ -8,3 +8,5 @@ actual fun normalizeMediaUriForPlayback(path: String): String {
     if (path.startsWith("/")) return Uri.fromFile(File(path)).toString()
     return path
 }
+
+actual val isWasmPlatform: Boolean = false
