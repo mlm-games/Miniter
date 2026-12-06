@@ -1128,6 +1128,9 @@ mod web_ffi {
         }
 
         /// Shape preview overlay text into outline commands (see the native twin).
+        /// Shaping cannot fail: an unusable input yields an empty stream, so the
+        /// return is the bytes themselves rather than a Result the host must
+        /// distinguish from an error.
         #[wasm_bindgen(js_name = shapePreviewText)]
         pub fn shape_preview_text(
             &self,
@@ -1137,7 +1140,7 @@ mod web_ffi {
             bold: bool,
             italic: bool,
             align: u8,
-        ) -> Result<Uint8Array, JsValue> {
+        ) -> Uint8Array {
             let stream = preview_text::shape_text(
                 &text,
                 family.as_deref(),
@@ -1146,7 +1149,7 @@ mod web_ffi {
                 italic,
                 preview_text::PreviewTextAlign::from_code(align),
             );
-            Ok(Uint8Array::from(&stream[..]))
+            Uint8Array::from(&stream[..])
         }
 
         #[wasm_bindgen(js_name = predictedSpeedCurveDurationUs)]

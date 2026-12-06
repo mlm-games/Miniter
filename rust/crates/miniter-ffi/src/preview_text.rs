@@ -44,10 +44,16 @@ impl PreviewTextAlign {
     }
 }
 
-/// Register raw font bytes under a family alias so shaping can address them.
+static FONT_SERIAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Register raw font bytes under a unique family alias so shaping can address
+/// them. The serial keeps two registrations apart even when the font's own name
+/// repeats, and the host replaces a previous face under the same alias rather
+/// than leaving the old one registered.
 pub fn register_font(bytes: &[u8]) -> Option<String> {
     let name = repose_text::font_family_name(bytes)?;
-    let alias = format!("miniter-preview:{name}");
+    let serial = FONT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let alias = format!("miniter-preview:{serial}:{name}");
     if repose_text::register_font_as(bytes, &alias) {
         Some(alias)
     } else {
