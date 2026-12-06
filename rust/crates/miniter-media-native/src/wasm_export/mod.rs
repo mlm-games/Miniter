@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) static WASM_EXPORT_PREVIEW: OnceLock<Mutex<Option<(u32, u32, Vec<u8>)>>> =
     OnceLock::new();
@@ -55,6 +55,9 @@ use miniter_render_plan::transition_blend::{
     opacity_pair, slide_offset, slide_offset_y, transition_scales,
 };
 use miniter_render_plan::validate::validate_frame_plan;
+
+use image::codecs::gif::{GifEncoder, Repeat};
+use image::{Delay, Frame, RgbaImage};
 
 fn store_wasm_preview_frame(rgba: &[u8], width: u32, height: u32) {
     let preview = if let Some(down) = downscale_rgba_for_preview(rgba, width, height) {
@@ -459,7 +462,7 @@ pub fn export_project_to_bytes(
             return Err("MOV export is not supported on web yet".to_string());
         }
         ExportFormat::Gif => {
-            return Err("GIF export is not supported on web yet".to_string());
+            export_gif_bytes(project, output_path, registered_files, &is_cancelled, &on_progress)?
         }
         _ => return Err("Unsupported export format on web".to_string()),
     };
@@ -469,6 +472,32 @@ pub fn export_project_to_bytes(
         file_name,
         mime_type: mime_type.to_string(),
     })
+}
+
+fn export_gif_bytes(
+    project: &Project,
+    output_path: &str,
+    registered_files: &HashMap<String, Vec<u8>>,
+    is_cancelled: &impl Fn() -> bool,
+    on_progress: &dyn Fn(u32),
+) -> Result<Vec<u8>, String> {
+    let mut chunker =
+        WasmExportChunker::new(project, output_path, registered_files.clone())?;
+    loop {
+        if is_cancelled() {
+            chunker.cancel();
+            return Err("Export cancelled".to_string());
+        }
+        match chunker.process_chunk(15)? {
+            Some(progress) => on_progress(progress),
+            None => break,
+        }
+    }
+    if is_cancelled() {
+        chunker.cancel();
+        return Err("Export cancelled".to_string());
+    }
+    Ok(chunker.finish()?.bytes)
 }
 
 fn export_target_info(format: ExportFormat) -> Result<(&'static str, &'static str), String> {
@@ -482,7 +511,7 @@ fn export_target_info(format: ExportFormat) -> Result<(&'static str, &'static st
         ExportFormat::Opus => Ok(("ogg", "audio/ogg")),
         ExportFormat::Flac => Ok(("flac", "audio/flac")),
         ExportFormat::Mov => Err("MOV export is not supported on web yet".to_string()),
-        ExportFormat::Gif => Err("GIF export is not supported on web yet".to_string()),
+        ExportFormat::Gif => Ok(("gif", "image/gif")),
         _ => Err("Unsupported export format on web".to_string()),
     }
 }
@@ -1800,6 +1829,25 @@ fn first_video_dimensions(project: &Project) -> (u32, u32) {
     (1920, 1080)
 }
 
+/// `Write` sink shared with the GIF encoder, which has no `into_inner` to
+/// recover its writer (`image` 0.25).
+struct GifSink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for GifSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct NoopBackend;
 
 impl EncoderBackend for NoopBackend {
@@ -1855,6 +1903,9 @@ pub struct WasmExportChunker {
     flac_encoded: Option<EncodedFlac>,
     subtitle_samples: Vec<SoftSubtitleSample>,
     subtitle_track: Option<SubtitleTrackConfigOut>,
+    gif_encoder: Option<GifEncoder<GifSink>>,
+    gif_sink: Arc<Mutex<Vec<u8>>>,
+    gif_emitted_cs: u64,
 }
 
 impl WasmExportChunker {
@@ -1867,7 +1918,14 @@ impl WasmExportChunker {
     ) -> Result<Self, String> {
         clear_wasm_export_preview();
         let format = project.export_profile.format;
-        let settings = resolve_render_settings(project);
+        let mut settings = resolve_render_settings(project);
+        if format == ExportFormat::Gif {
+            let (width, height) =
+                crate::export::gif_dimensions(settings.width, settings.height);
+            settings.width = width;
+            settings.height = height;
+            settings.fps = crate::export::gif_frame_rate(settings.fps);
+        }
 
         let files_box = Box::new(registered_files);
         let files_ref: &'static HashMap<String, Vec<u8>> =
@@ -1877,7 +1935,7 @@ impl WasmExportChunker {
         decode_cache.default_width = settings.width;
         decode_cache.default_height = settings.height;
 
-        let audio_encoded = if format == ExportFormat::Flac {
+        let audio_encoded = if matches!(format, ExportFormat::Flac | ExportFormat::Gif) {
             None
         } else {
             prepare_audio_track(project, &files_box)
@@ -1889,8 +1947,10 @@ impl WasmExportChunker {
         } else {
             None
         };
-        let (subtitle_samples, subtitle_track) =
-            if project.export_profile.subtitle_mode == SubtitleMode::Soft {
+        let (subtitle_samples, subtitle_track) = if project.export_profile.subtitle_mode
+            == SubtitleMode::Soft
+            && format != ExportFormat::Gif
+        {
                 if matches!(
                     format,
                     ExportFormat::Av1Mkv | ExportFormat::Av1WebM | ExportFormat::H264Mkv
@@ -1963,7 +2023,25 @@ impl WasmExportChunker {
         let hw_requested = project.export_profile.hardware_acceleration;
         let bitrate_kbps = project.export_profile.video_bitrate_kbps.max(500);
 
-        if format == ExportFormat::Opus || format == ExportFormat::Flac {
+        let (gif_encoder, gif_sink) = if format == ExportFormat::Gif {
+            let sink = Arc::new(Mutex::new(Vec::new()));
+            let mut encoder = GifEncoder::new_with_speed(
+                GifSink(Arc::clone(&sink)),
+                crate::export::GIF_QUANTIZE_SPEED,
+            );
+            encoder
+                .set_repeat(Repeat::Infinite)
+                .map_err(|e| e.to_string())?;
+            (Some(encoder), sink)
+        } else {
+            (None, Arc::new(Mutex::new(Vec::new())))
+        };
+
+        if matches!(
+            format,
+            ExportFormat::Opus | ExportFormat::Flac | ExportFormat::Gif
+        ) {
+            let audio_only = format != ExportFormat::Gif;
             return Ok(WasmExportChunker {
                 decode_cache,
                 _registered_files: files_box,
@@ -1974,9 +2052,9 @@ impl WasmExportChunker {
                 subtitle_mode,
                 fps: safe_fps,
                 current_frame: 0,
-                total_frames: 0,
+                total_frames: if audio_only { 0 } else { total_frames },
                 cancelled: false,
-                done: true,
+                done: audio_only,
                 progress: 0,
                 encoder: Box::new(NoopBackend),
                 sps: Vec::new(),
@@ -1988,6 +2066,9 @@ impl WasmExportChunker {
                 flac_encoded,
                 subtitle_samples,
                 subtitle_track,
+                gif_encoder,
+                gif_sink,
+                gif_emitted_cs: 0,
             });
         }
 
@@ -2035,6 +2116,9 @@ impl WasmExportChunker {
             flac_encoded,
             subtitle_samples,
             subtitle_track,
+            gif_encoder: None,
+            gif_sink: Arc::new(Mutex::new(Vec::new())),
+            gif_emitted_cs: 0,
         })
     }
 
@@ -2081,18 +2165,24 @@ impl WasmExportChunker {
 
             let rgba = render_plan_to_rgba(&plan, &mut self.decode_cache)?;
             store_wasm_preview_frame(&rgba, self.settings.width, self.settings.height);
-            let frame = RgbaFrame {
-                width: self.settings.width,
-                height: self.settings.height,
-                data: rgba,
-                pts_us: plan.timestamp.as_micros(),
-                color_info: crate::frame::ColorInfo {
-                    matrix: self.source_matrix,
-                    ..Default::default()
-                },
-            };
+            let pts_us = plan.timestamp.as_micros();
 
-            self.encode_one_frame(&frame)?;
+            if self.format == ExportFormat::Gif {
+                let index = self.current_frame;
+                self.encode_gif_frame(rgba, index)?;
+            } else {
+                let frame = RgbaFrame {
+                    width: self.settings.width,
+                    height: self.settings.height,
+                    data: rgba,
+                    pts_us,
+                    color_info: crate::frame::ColorInfo {
+                        matrix: self.source_matrix,
+                        ..Default::default()
+                    },
+                };
+                self.encode_one_frame(&frame)?;
+            }
             self.current_frame += 1;
             self.progress =
                 ((self.current_frame as f64 / self.total_frames as f64) * 100_000.0) as u32;
@@ -2100,7 +2190,7 @@ impl WasmExportChunker {
                 "EXPORT_FRAME: current_frame={}/{} pts_us={} buffered={}",
                 self.current_frame,
                 self.total_frames,
-                frame.pts_us,
+                pts_us,
                 self.buffered_frames.len(),
             );
         }
@@ -2111,6 +2201,25 @@ impl WasmExportChunker {
         }
 
         Ok(Some(self.progress.min(100_000)))
+    }
+
+    fn encode_gif_frame(&mut self, rgba: Vec<u8>, index: u64) -> Result<(), String> {
+        let frame_ms = 1_000.0 / self.fps;
+        let target_cs = (((index + 1) as f64 * frame_ms / 10.0).round() as u64).max(2);
+        let delay_cs = target_cs.saturating_sub(self.gif_emitted_cs).max(2);
+        self.gif_emitted_cs += delay_cs;
+        let delay_ms = delay_cs.saturating_mul(10).min(u64::from(u32::MAX)) as u32;
+
+        let buffer = RgbaImage::from_raw(self.settings.width, self.settings.height, rgba)
+            .ok_or_else(|| "GIF frame buffer size mismatch".to_string())?;
+        let frame = Frame::from_parts(buffer, 0, 0, Delay::from_numer_denom_ms(delay_ms, 1));
+        let encoder = self
+            .gif_encoder
+            .as_mut()
+            .ok_or_else(|| "GIF encoder not initialized".to_string())?;
+        encoder
+            .encode_frame(frame)
+            .map_err(|e| format!("GIF encode failed: {e}"))
     }
 
     fn encode_one_frame(&mut self, frame: &RgbaFrame) -> Result<(), String> {
@@ -2275,6 +2384,32 @@ impl WasmExportChunker {
         let file_name = chunker_file_name(&self.output_path, extension);
 
         match self.format {
+            ExportFormat::Gif => {
+                if self.gif_emitted_cs == 0 {
+                    return Err(
+                        "[LC-101] Export produced an empty file (encoder emitted no data)"
+                            .to_string(),
+                    );
+                }
+                drop(self.gif_encoder.take());
+                let bytes = std::mem::take(
+                    &mut *self
+                        .gif_sink
+                        .lock()
+                        .map_err(|_| "GIF sink lock poisoned".to_string())?,
+                );
+                if bytes.is_empty() {
+                    return Err(
+                        "[LC-101] Export produced an empty file (encoder emitted no data)"
+                            .to_string(),
+                    );
+                }
+                Ok(WasmExportArtifact {
+                    bytes,
+                    file_name,
+                    mime_type: mime_type.to_string(),
+                })
+            }
             ExportFormat::Mp4 | ExportFormat::Av1Mp4 => {
                 let (sps, pps) = (std::mem::take(&mut self.sps), std::mem::take(&mut self.pps));
                 let video_codec = match self.format {
@@ -2815,4 +2950,34 @@ where
     decode_cache.default_width = width;
     decode_cache.default_height = height;
     render_node(&plan.root, width as usize, height as usize, &mut decode_cache)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gif_chunker_produces_a_gif_artifact() {
+        let mut project = Project::new("gif-test");
+        project.export_profile.format = ExportFormat::Gif;
+
+        let mut chunker =
+            WasmExportChunker::new(&project, "clip.gif", HashMap::new()).expect("gif chunker");
+        loop {
+            match chunker.process_chunk(15).expect("gif chunk") {
+                Some(_) => {}
+                None => break,
+            }
+        }
+        let artifact = chunker.finish().expect("gif artifact");
+
+        assert_eq!(artifact.mime_type, "image/gif");
+        assert!(artifact.file_name.ends_with(".gif"));
+        assert!(
+            artifact.bytes.starts_with(b"GIF8"),
+            "artifact is not a GIF: {:?}",
+            &artifact.bytes[..artifact.bytes.len().min(8)]
+        );
+        assert_eq!(artifact.bytes.last(), Some(&0x3B), "GIF trailer byte");
+    }
 }
