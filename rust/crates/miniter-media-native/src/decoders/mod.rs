@@ -165,15 +165,16 @@ pub fn create_backend(
     let mut hw_attempted = false;
 
     // HW decoder (baaba) – tried first for codecs where available.
-    // On WASM, WebCodecs configure() may return Ok even when the codec is
-    // not truly supported; the decoder then fails asynchronously (NotSupportedError
-    // via on_error) during the first JS event loop yield.  Skip HW for codecs
-    // where SW is reliable on WASM.
+    // Not on WASM: WebCodecs decode is async (output + copy_to_cpu complete
+    // on later JS turns), but the preview/export decode cache pulls frames
+    // synchronously inside one JS task, so HW frames can never arrive there
+    // and the cache falls back to blank placeholder frames. The SW
+    // (videoson) backends are synchronous, so wasm always decodes in
+    // software; async callers that poll (thumbnails) keep working either way.
     #[cfg(all(
         feature = "hw-decoder",
         any(
             all(target_os = "android", target_arch = "aarch64"),
-            target_arch = "wasm32",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"
