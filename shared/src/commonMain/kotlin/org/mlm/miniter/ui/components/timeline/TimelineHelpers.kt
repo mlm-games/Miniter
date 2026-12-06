@@ -17,7 +17,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.mlm.miniter.editor.model.RustTrackKind
@@ -115,6 +118,14 @@ fun TrackHeader(
                     Text(
                         "S",
                         fontSize = 10.sp,
+                        lineHeight = 10.sp,
+                        textAlign = TextAlign.Center,
+                        style = TextStyle(
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both,
+                            ),
+                        ),
                         fontWeight = if (track.solo) FontWeight.Bold else FontWeight.Medium,
                         color = if (track.solo) MaterialTheme.colorScheme.onTertiary
                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
