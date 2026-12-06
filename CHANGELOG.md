@@ -1,3 +1,20 @@
+## v0.10.2
+
+- decode: software backend on wasm
+- timeline: center solo S glyph
+- preview: composite route on wasm
+- export: share gif limits via export_shared
+- preview: unique font aliases, infallible shaping
+- android: handle ACTION_EDIT intents
+- export: gif on wasm
+- preview: stop copying every frame twice, atomic queue state
+- preview: shape overlay text, binary frames, capability filters
+- preview: fix playback stall and buffer sizing, route plain video to the player
+- preview: one scene revision, one worker, bounded size
+- add mp3 writer
+- Update release notes for v0.10.1
+
+
 ## v0.10.1
 
 - No user-facing changes were mentioned since previous release

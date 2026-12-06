@@ -23,6 +23,25 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.2" date="2026-12-06" type="stable">
+      <description>
+        <ul>
+          <li>decode: software backend on wasm</li>
+          <li>timeline: center solo S glyph</li>
+          <li>preview: composite route on wasm</li>
+          <li>export: share gif limits via export_shared</li>
+          <li>preview: unique font aliases, infallible shaping</li>
+          <li>android: handle ACTION_EDIT intents</li>
+          <li>export: gif on wasm</li>
+          <li>preview: stop copying every frame twice, atomic queue state</li>
+          <li>preview: shape overlay text, binary frames, capability filters</li>
+          <li>preview: fix playback stall and buffer sizing, route plain video to the player</li>
+          <li>preview: one scene revision, one worker, bounded size</li>
+          <li>add mp3 writer</li>
+          <li>Update release notes for v0.10.1</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.1" date="2026-11-01" type="stable">
       <description>
         <ul>
