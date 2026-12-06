@@ -1304,30 +1304,6 @@ where
     Ok(())
 }
 
-pub(crate) const GIF_MAX_LONG_EDGE: u32 = 640;
-pub(crate) const GIF_MAX_FPS: f64 = 50.0;
-pub(crate) const GIF_QUANTIZE_SPEED: i32 = 10;
-
-pub(crate) fn gif_dimensions(width: u32, height: u32) -> (u32, u32) {
-    let long_edge = width.max(height);
-    if long_edge <= GIF_MAX_LONG_EDGE {
-        return (width, height);
-    }
-    let scale = f64::from(GIF_MAX_LONG_EDGE) / f64::from(long_edge);
-    (
-        ((f64::from(width) * scale).round() as u32).max(1),
-        ((f64::from(height) * scale).round() as u32).max(1),
-    )
-}
-
-pub(crate) fn gif_frame_rate(fps: f64) -> f64 {
-    if fps.is_finite() && fps > 0.0 {
-        fps.min(GIF_MAX_FPS)
-    } else {
-        30.0
-    }
-}
-
 fn export_gif<F>(
     project: &Project,
     output_path: &Path,

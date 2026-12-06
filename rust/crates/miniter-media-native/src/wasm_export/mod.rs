@@ -1921,10 +1921,10 @@ impl WasmExportChunker {
         let mut settings = resolve_render_settings(project);
         if format == ExportFormat::Gif {
             let (width, height) =
-                crate::export::gif_dimensions(settings.width, settings.height);
+                gif_dimensions(settings.width, settings.height);
             settings.width = width;
             settings.height = height;
-            settings.fps = crate::export::gif_frame_rate(settings.fps);
+            settings.fps = gif_frame_rate(settings.fps);
         }
 
         let files_box = Box::new(registered_files);
@@ -2027,7 +2027,7 @@ impl WasmExportChunker {
             let sink = Arc::new(Mutex::new(Vec::new()));
             let mut encoder = GifEncoder::new_with_speed(
                 GifSink(Arc::clone(&sink)),
-                crate::export::GIF_QUANTIZE_SPEED,
+                GIF_QUANTIZE_SPEED,
             );
             encoder
                 .set_repeat(Repeat::Infinite)
