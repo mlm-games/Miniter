@@ -168,6 +168,7 @@ struct SubtitleCue {
     start_us: i64,
     end_us: i64,
     text: String,
+    ass_style: Option<crate::subtitles::AssCueStyle>,
 }
 
 struct ExportDecodeCache<'a> {
@@ -389,11 +390,11 @@ impl<'a> ExportDecodeCache<'a> {
         }
     }
 
-    fn subtitle_text_at(
+    fn active_subtitle_cues(
         &mut self,
         path: &str,
         source_pts_us: i64,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Vec<SubtitleCue>, String> {
         if !self.subtitle_cues.contains_key(path) {
             let cues = load_subtitle_cues(path, self.registered_files);
             self.subtitle_cues.insert(path.to_string(), cues);
@@ -404,18 +405,11 @@ impl<'a> ExportDecodeCache<'a> {
             .get(path)
             .ok_or_else(|| "subtitle cache internal error".to_string())?;
 
-        let mut active = Vec::new();
-        for cue in cues {
-            if source_pts_us >= cue.start_us && source_pts_us < cue.end_us {
-                active.push(cue.text.as_str());
-            }
-        }
-
-        if active.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(active.join("\n")))
-        }
+        Ok(cues
+            .iter()
+            .filter(|cue| source_pts_us >= cue.start_us && source_pts_us < cue.end_us)
+            .cloned()
+            .collect())
     }
 }
 
@@ -1784,17 +1778,23 @@ fn parse_srt_cues(content: &str) -> Vec<SubtitleCue> {
             start_us: cue.start_us,
             end_us: cue.end_us,
             text: cue.text,
+            ass_style: None,
         })
         .collect()
 }
 
 fn parse_ass_cues(content: &str) -> Vec<SubtitleCue> {
+    let styles = crate::subtitles::ass_cue_styles(content);
     crate::subtitles::parse_ass_content(content, false)
         .into_iter()
-        .map(|cue| SubtitleCue {
-            start_us: cue.start_us,
-            end_us: cue.end_us,
-            text: cue.text,
+        .map(|cue| {
+            let ass_style = styles.get(&(cue.start_us, cue.end_us)).cloned();
+            SubtitleCue {
+                start_us: cue.start_us,
+                end_us: cue.end_us,
+                text: cue.text,
+                ass_style,
+            }
         })
         .collect()
 }
@@ -2675,6 +2675,10 @@ fn chunker_file_name(output_path: &str, extension: &str) -> String {
     name
 }
 
+fn argb_hex(rgba: [u8; 4]) -> String {
+    format!("{:02X}{:02X}{:02X}{:02X}", rgba[3], rgba[0], rgba[1], rgba[2])
+}
+
 fn render_plan_to_rgba(
     plan: &RenderPlan,
     decode_cache: &mut ExportDecodeCache,
@@ -2738,39 +2742,69 @@ fn render_node(
             opacity,
             font_path,
         } => {
-            let Some(text) = decode_cache.subtitle_text_at(source_path, source_pts.as_micros())?
-            else {
+            let cues = decode_cache.active_subtitle_cues(source_path, source_pts.as_micros())?;
+            if cues.is_empty() {
                 return Ok(transparent_rgba(width, height));
-            };
-
-            let subtitle_style = TextStyle {
-                font_size: ((height as f32) * 0.045).clamp(22.0, 56.0),
-                position_x: 0.5,
-                position_y: 0.90,
-                alignment: TextAlignment::Center,
-                color: "FFFFFFFF".to_string(),
-                outline_color: Some("FF000000".to_string()),
-                outline_width: 2.0,
-                shadow: true,
-                bold: false,
-                italic: false,
-                background_color: None,
-                font_family: "sans-serif".to_string(),
-                ..TextStyle::default()
-            };
-            let overlay = TextOverlay {
-                text,
-                style: subtitle_style,
-            };
+            }
 
             let fp = font_path.as_deref();
-            let mut img = render_text_overlay_with_files(
-                &overlay,
-                width,
-                height,
-                fp,
-                decode_cache.registered_files(),
-            );
+            let mut img = transparent_rgba(width, height);
+            for cue in &cues {
+                let mut subtitle_style = TextStyle {
+                    font_size: ((height as f32) * 0.045).clamp(22.0, 56.0),
+                    position_x: 0.5,
+                    position_y: 0.90,
+                    alignment: TextAlignment::Center,
+                    color: "FFFFFFFF".to_string(),
+                    outline_color: Some("FF000000".to_string()),
+                    outline_width: 2.0,
+                    shadow: true,
+                    bold: false,
+                    italic: false,
+                    background_color: None,
+                    font_family: "sans-serif".to_string(),
+                    ..TextStyle::default()
+                };
+                if let Some(s) = &cue.ass_style {
+                    let scale = height as f32 / s.playres_y.max(1.0);
+                    if let Some(c) = s.color {
+                        subtitle_style.color = argb_hex(c);
+                    }
+                    if let Some(c) = s.outline_color {
+                        subtitle_style.outline_color = Some(argb_hex(c));
+                    }
+                    if s.outline_width > 0.0 {
+                        subtitle_style.outline_width = s.outline_width * scale;
+                    }
+                    subtitle_style.shadow = s.shadow;
+                    subtitle_style.bold = s.bold;
+                    subtitle_style.italic = s.italic;
+                    if let Some(fs) = s.font_size {
+                        subtitle_style.font_size = (fs * scale).max(1.0);
+                    }
+                    if let Some((x, y)) = s.position {
+                        subtitle_style.position_x = x;
+                        subtitle_style.position_y = y;
+                    }
+                    subtitle_style.alignment = match s.alignment {
+                        1 | 4 | 7 => TextAlignment::Left,
+                        3 | 6 | 9 => TextAlignment::Right,
+                        _ => TextAlignment::Center,
+                    };
+                }
+                let overlay = TextOverlay {
+                    text: cue.text.clone(),
+                    style: subtitle_style,
+                };
+                let layer = render_text_overlay_with_files(
+                    &overlay,
+                    width,
+                    height,
+                    fp,
+                    decode_cache.registered_files(),
+                );
+                alpha_over(&mut img, &layer);
+            }
             filters::scale_alpha(&mut img, *opacity);
             Ok(img)
         }

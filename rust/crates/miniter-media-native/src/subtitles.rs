@@ -250,6 +250,172 @@ fn parse_ass_timestamp_us(value: &str) -> Option<i64> {
     Some((h * 3600 + m * 60 + s) * 1_000_000 + cs * 10_000)
 }
 
+/// Display styling for one ASS/SSA cue, resolved from its named style plus
+/// inline override tags (`\pos`, `\c`, `\an`, `\fs`, `\b`, `\i`). Colours are
+/// RGBA bytes; `position` is normalized by PlayRes; `alignment` is the ASS
+/// numpad value (1..=9); sizes stay in PlayRes units (`playres_y` scales them
+/// to a canvas).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssCueStyle {
+    pub color: Option<[u8; 4]>,
+    pub outline_color: Option<[u8; 4]>,
+    pub outline_width: f32,
+    pub shadow: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub font_size: Option<f32>,
+    pub position: Option<(f32, f32)>,
+    pub alignment: u8,
+    pub playres_y: f32,
+}
+
+impl Default for AssCueStyle {
+    fn default() -> Self {
+        Self {
+            color: None,
+            outline_color: None,
+            outline_width: 0.0,
+            shadow: false,
+            bold: false,
+            italic: false,
+            font_size: None,
+            position: None,
+            alignment: 2,
+            playres_y: 288.0,
+        }
+    }
+}
+
+/// Parse an ASS/SSA script's styles and Dialogue overrides into per-cue
+/// styling keyed by (start_us, end_us). Lenient like the cue parser: unknown
+/// or malformed pieces fall back to the defaults above.
+pub fn ass_cue_styles(content: &str) -> std::collections::HashMap<(i64, i64), AssCueStyle> {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let mut playres_x = 384.0f32;
+    let mut playres_y = 288.0f32;
+    let mut styles: std::collections::HashMap<String, AssCueStyle> = std::collections::HashMap::new();
+    let mut style_format: Vec<String> = Vec::new();
+    let mut event_format: Vec<String> = Vec::new();
+    let mut dialogues: Vec<(i64, i64, String, String)> = Vec::new();
+    let mut section = "";
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix('[') {
+            section = name.trim_end_matches(']').trim();
+            continue;
+        }
+        if section.eq_ignore_ascii_case("Script Info") {
+            if let Some(v) = trimmed.strip_prefix("PlayResX:") {
+                if let Ok(x) = v.trim().parse::<f32>() { playres_x = x; }
+            } else if let Some(v) = trimmed.strip_prefix("PlayResY:") {
+                if let Ok(y) = v.trim().parse::<f32>() { playres_y = y; }
+            }
+            continue;
+        }
+        if section.eq_ignore_ascii_case("V4+ Styles") || section.eq_ignore_ascii_case("V4 Styles") {
+            if let Some(fmt) = trimmed.strip_prefix("Format:") {
+                style_format = fmt.split(',').map(|f| f.trim().to_ascii_lowercase()).collect();
+            } else if let Some(payload) = trimmed.strip_prefix("Style:") {
+                let style = parse_ass_style_line(payload, &style_format);
+                if let Some(name) = style.0 {
+                    let mut s = style.1;
+                    s.playres_y = playres_y;
+                    styles.insert(name, s);
+                }
+            }
+            continue;
+        }
+        if section.eq_ignore_ascii_case("Events") {
+            if let Some(fmt) = trimmed.strip_prefix("Format:") {
+                event_format = fmt.split(',').map(|f| f.trim().to_ascii_lowercase()).collect();
+            } else if let Some(payload) = trimmed.strip_prefix("Dialogue:") {
+                let fmt = if event_format.is_empty() { default_event_format() } else { event_format.clone() };
+                let fields: Vec<&str> = payload.splitn(fmt.len(), ',').collect();
+                if fields.len() < fmt.len() { continue; }
+                let get = |name: &str| fmt.iter().position(|f| f == name).and_then(|i| fields.get(i).copied()).map(str::trim);
+                let (Some(start), Some(end)) = (get("start").and_then(parse_ass_timestamp_us), get("end").and_then(parse_ass_timestamp_us)) else { continue; };
+                let style_name = get("style").unwrap_or("Default").to_string();
+                let text = get("text").unwrap_or("").to_string();
+                dialogues.push((start, end, style_name, text));
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for (start, end, style_name, text) in dialogues {
+        let mut s = styles.get(&style_name).cloned().unwrap_or_default();
+        s.playres_y = playres_y;
+        apply_ass_override_tags(&text, &mut s, playres_x, playres_y);
+        out.entry((start, end)).or_insert(s);
+    }
+    out
+}
+
+fn default_event_format() -> Vec<String> {
+    ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+        .iter().map(|s| s.to_string()).collect()
+}
+
+fn parse_ass_style_line(payload: &str, format: &[String]) -> (Option<String>, AssCueStyle) {
+    let fmt: Vec<String> = if format.is_empty() {
+        ["name", "fontname", "fontsize", "primarycolour", "secondarycolour", "outlinecolour", "backcolour", "bold", "italic", "underline", "strikeout", "scalex", "scaley", "spacing", "angle", "borderstyle", "outline", "shadow", "alignment", "marginl", "marginr", "marginv", "encoding"]
+            .iter().map(|s| s.to_string()).collect()
+    } else {
+        format.to_vec()
+    };
+    let fields: Vec<&str> = payload.splitn(fmt.len(), ',').collect();
+    let get = |name: &str| fmt.iter().position(|f| f == name).and_then(|i| fields.get(i).copied()).map(str::trim);
+    let mut s = AssCueStyle::default();
+    if let Some(v) = get("primarycolour") { s.color = parse_ass_colour(v); }
+    if let Some(v) = get("outlinecolour") { s.outline_color = parse_ass_colour(v); }
+    if let Some(v) = get("fontsize") { s.font_size = v.parse::<f32>().ok(); }
+    if let Some(v) = get("bold") { s.bold = v == "-1" || v == "1"; }
+    if let Some(v) = get("italic") { s.italic = v == "-1" || v == "1"; }
+    if let Some(v) = get("outline") { s.outline_width = v.parse::<f32>().unwrap_or(0.0); }
+    if let Some(v) = get("shadow") { s.shadow = v.parse::<f32>().map(|x| x > 0.0).unwrap_or(false); }
+    if let Some(v) = get("alignment") { if let Ok(a) = v.parse::<u8>() { s.alignment = a; } }
+    (get("name").map(str::to_string), s)
+}
+
+/// ASS colour `&HAABBGGRR` (alpha inverted: 0 = opaque) to RGBA bytes.
+fn parse_ass_colour(value: &str) -> Option<[u8; 4]> {
+    let hex = value.trim().trim_start_matches('&').trim_start_matches(['H', 'h']).trim_end_matches('&');
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+    let padded = format!("{:0>8}", hex);
+    let n = u32::from_str_radix(&padded[padded.len() - 8..], 16).ok()?;
+    let a = 255 - ((n >> 24) & 0xFF) as u8;
+    Some([(n & 0xFF) as u8, ((n >> 8) & 0xFF) as u8, ((n >> 16) & 0xFF) as u8, a])
+}
+
+fn apply_ass_override_tags(text: &str, style: &mut AssCueStyle, playres_x: f32, playres_y: f32) {
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(close_rel) = rest[open..].find('}') else { break };
+        let block = &rest[open + 1..open + close_rel];
+        for tag in block.split('\\') {
+            let tag = tag.trim();
+            if let Some(args) = tag.strip_prefix("pos(").and_then(|a| a.strip_suffix(')')) {
+                let mut it = args.split(',');
+                if let (Some(x), Some(y)) = (it.next().and_then(|v| v.trim().parse::<f32>().ok()), it.next().and_then(|v| v.trim().parse::<f32>().ok())) {
+                    style.position = Some((x / playres_x.max(1.0), y / playres_y.max(1.0)));
+                }
+            } else if let Some(n) = tag.strip_prefix("an") {
+                if let Ok(a) = n.trim().parse::<u8>() { style.alignment = a; }
+            } else if let Some(c) = tag.strip_prefix("1c").or_else(|| tag.strip_prefix('c')) {
+                if let Some(colour) = parse_ass_colour(c.trim()) { style.color = Some(colour); }
+            } else if let Some(c) = tag.strip_prefix("3c") {
+                if let Some(colour) = parse_ass_colour(c.trim()) { style.outline_color = Some(colour); }
+            } else if let Some(n) = tag.strip_prefix("fs") {
+                if let Ok(fs) = n.trim().parse::<f32>() { style.font_size = Some(fs); }
+            } else if let Some(n) = tag.strip_prefix('b') {
+                if let Ok(v) = n.trim().parse::<i32>() { style.bold = v != 0; }
+            } else if let Some(n) = tag.strip_prefix('i') {
+                if let Ok(v) = n.trim().parse::<i32>() { style.italic = v != 0; }
+            }
+        }
+        rest = &rest[open + close_rel + 1..];
+    }
+}
+
 /// Find the cue text active at `timestamp_us` (first match wins).
 pub fn cue_text_at(cues: &[ParsedSubtitleCue], timestamp_us: i64) -> Option<String> {
     cues.iter().find_map(|cue| {
@@ -355,5 +521,27 @@ mod tests {
         assert_eq!(cue_text_at(&cues, 500_000).as_deref(), Some("A"));
         assert_eq!(cue_text_at(&cues, 1_500_000), None);
         assert_eq!(cue_text_at(&cues, 2_500_000).as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn ass_cue_styles_resolve_style_and_overrides() {
+        let content = "[Script Info]\nPlayResX: 128\nPlayResY: 96\n\n"
+            .to_string()
+            + "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            + "Style: Default,Arial,20,&H00FFFFFF,&H00000000,&H00202020,&H96000000,0,0,0,0,100,100,0,0,1,2,0,2,2,2,2,1\n\n"
+            + "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\\pos(20,15)\\c&H0000FF&}ASS TARGET\n"
+            + "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Plain\n";
+        let styles = ass_cue_styles(&content);
+        let s = styles.get(&(0, 1_000_000)).expect("styled cue");
+        assert_eq!(s.color, Some([255, 0, 0, 255]));
+        assert_eq!(s.position, Some((20.0 / 128.0, 15.0 / 96.0)));
+        assert_eq!(s.font_size, Some(20.0));
+        assert_eq!(s.outline_color, Some([32, 32, 32, 255]));
+        assert_eq!(s.alignment, 2);
+        assert!(!s.bold && !s.italic && !s.shadow);
+        let plain = styles.get(&(2_000_000, 3_000_000)).expect("style-only cue");
+        assert_eq!(plain.color, Some([255, 255, 255, 255]));
+        assert_eq!(plain.position, None);
     }
 }
