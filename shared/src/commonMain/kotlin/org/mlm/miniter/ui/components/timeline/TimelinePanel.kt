@@ -96,12 +96,13 @@ enum class ClipSelectionMode { Replace, Toggle, Extend }
 private const val MAX_TIMELINE_WIDTH_DP = 200_000f
 
 /** Largest timeline width Compose Constraints can represent: the packed
- *  constraint budget is 31 bits shared with height, so 18 bits (262,143px)
- *  for width leaves 13 bits (8,191px) for any realistic height. Exceeding
- *  it throws `[Can't represent a width ... in Constraints]` at measure
- *  time — which is what a 200,000dp cap does at high density on long
- *  media. The dp cap is this divided by the current density. */
-private const val MAX_TIMELINE_WIDTH_PX = 262_143f
+ *  constraint budget is 31 bits shared with height, so 18 bits for width
+ *  leaves 13 bits (8,191px) for any realistic height. The 18-bit tier is
+ *  `size < 262,143px`, hence 262,142. Exceeding it throws
+ *  `[Can't represent a width ... in Constraints]` at measure time — which
+ *  is what a 200,000dp cap does at high density on long media. The dp cap
+ *  is this divided by the current density. */
+private const val MAX_TIMELINE_WIDTH_PX = 262_142f
 
 private fun cappedTimelineWidthDp(timelineDurationMs: Long, dpPerMs: Float, maxWidthDp: Float): Float =
     (timelineDurationMs.toDouble() * dpPerMs.toDouble()).coerceAtMost(maxWidthDp.toDouble()).toFloat()
