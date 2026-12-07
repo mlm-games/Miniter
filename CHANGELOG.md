@@ -1,3 +1,16 @@
+## v0.10.4
+
+- preview: wait for player duration before seeking
+- preview: seek to 1ms not 0 from ended
+- preview: seek surface on scrub
+- decode: use baaba 0.4.0 queue bound
+- decode: bound baaba inflight frames
+- timeline: keep width under representable limit
+- timeline: pass width cap into ruler
+- timeline: cap width by representable constraints
+- preview: align queue pixel cap with panel sizing
+
+
 ## v0.10.3
 
 - android: add preview font shaping actuals

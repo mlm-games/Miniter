@@ -23,6 +23,21 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.4" date="2026-12-07" type="stable">
+      <description>
+        <ul>
+          <li>preview: wait for player duration before seeking</li>
+          <li>preview: seek to 1ms not 0 from ended</li>
+          <li>preview: seek surface on scrub</li>
+          <li>decode: use baaba 0.4.0 queue bound</li>
+          <li>decode: bound baaba inflight frames</li>
+          <li>timeline: keep width under representable limit</li>
+          <li>timeline: pass width cap into ruler</li>
+          <li>timeline: cap width by representable constraints</li>
+          <li>preview: align queue pixel cap with panel sizing</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.3" date="2026-12-06" type="stable">
       <description>
         <ul>
