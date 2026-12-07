@@ -95,23 +95,31 @@ enum class ClipSelectionMode { Replace, Toggle, Extend }
  */
 private const val MAX_TIMELINE_WIDTH_DP = 200_000f
 
-private fun cappedTimelineWidthDp(timelineDurationMs: Long, dpPerMs: Float): Float =
-    (timelineDurationMs.toDouble() * dpPerMs.toDouble()).coerceAtMost(MAX_TIMELINE_WIDTH_DP.toDouble()).toFloat()
+/** Largest timeline width Compose Constraints can represent: the packed
+ *  constraint budget is 31 bits shared with height, so 18 bits (262,143px)
+ *  for width leaves 13 bits (8,191px) for any realistic height. Exceeding
+ *  it throws `[Can't represent a width ... in Constraints]` at measure
+ *  time — which is what a 200,000dp cap does at high density on long
+ *  media. The dp cap is this divided by the current density. */
+private const val MAX_TIMELINE_WIDTH_PX = 262_143f
+
+private fun cappedTimelineWidthDp(timelineDurationMs: Long, dpPerMs: Float, maxWidthDp: Float): Float =
+    (timelineDurationMs.toDouble() * dpPerMs.toDouble()).coerceAtMost(maxWidthDp.toDouble()).toFloat()
 
 /** Visible duration actually laid out (capped), in ms. */
-private fun visibleDurationMs(timelineDurationMs: Long, dpPerMs: Float): Long =
-    (cappedTimelineWidthDp(timelineDurationMs, dpPerMs) / dpPerMs).toLong()
+private fun visibleDurationMs(timelineDurationMs: Long, dpPerMs: Float, maxWidthDp: Float): Long =
+    (cappedTimelineWidthDp(timelineDurationMs, dpPerMs, maxWidthDp) / dpPerMs).toLong()
         .coerceIn(0L, timelineDurationMs)
 
 /** ms -> x in the capped layout space. */
-private fun msToX(ms: Long, dpPerMs: Float, timelineDurationMs: Long): Float {
-    val visible = visibleDurationMs(timelineDurationMs, dpPerMs)
+private fun msToX(ms: Long, dpPerMs: Float, timelineDurationMs: Long, maxWidthDp: Float): Float {
+    val visible = visibleDurationMs(timelineDurationMs, dpPerMs, maxWidthDp)
     return (ms.coerceIn(0L, visible).toDouble() * dpPerMs.toDouble()).toFloat()
 }
 
 /** x (dp, in the capped layout space) -> ms. */
-private fun xToMs(xDp: Float, dpPerMs: Float, timelineDurationMs: Long): Long =
-    (xDp / dpPerMs).toLong().coerceIn(0L, visibleDurationMs(timelineDurationMs, dpPerMs))
+private fun xToMs(xDp: Float, dpPerMs: Float, timelineDurationMs: Long, maxWidthDp: Float): Long =
+    (xDp / dpPerMs).toLong().coerceIn(0L, visibleDurationMs(timelineDurationMs, dpPerMs, maxWidthDp))
 
 @Composable
 fun TimelinePanel(
@@ -186,7 +194,9 @@ fun TimelinePanel(
         MIN_TIMELINE_DURATION_MS,
         tracks.flatMap { it.clips }.maxOfOrNull { clipEndMs(it) } ?: 0L,
     ) + TIMELINE_PADDING_MS
-    val totalContentWidthDp = cappedTimelineWidthDp(timelineDurationMs, dpPerMs).dp
+    val maxTimelineWidthDp =
+        (MAX_TIMELINE_WIDTH_PX / density.density).coerceAtMost(MAX_TIMELINE_WIDTH_DP)
+    val totalContentWidthDp = cappedTimelineWidthDp(timelineDurationMs, dpPerMs, maxTimelineWidthDp).dp
 
     val horizontalScrollState = rememberScrollState()
 
@@ -194,7 +204,7 @@ fun TimelinePanel(
         if (!isPlaying) return@LaunchedEffect
         val viewportPx = horizontalScrollState.viewportSize.toFloat()
         if (viewportPx <= 0f) return@LaunchedEffect
-        val playheadPx = with(density) { msToX(playheadMs, dpPerMs, timelineDurationMs).dp.toPx() }
+        val playheadPx = with(density) { msToX(playheadMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp).dp.toPx() }
         val scrollPx = horizontalScrollState.value.toFloat()
         val margin = viewportPx * 0.2f
         if (playheadPx > scrollPx + viewportPx - margin) {
@@ -218,7 +228,7 @@ fun TimelinePanel(
             exportRange = exportRange,
             contentEndMs = snapshotTimelineDurationMs(snapshot),
             onTap = { tapDp ->
-                onPlayheadChange(xToMs(tapDp, dpPerMs, timelineDurationMs))
+                onPlayheadChange(xToMs(tapDp, dpPerMs, timelineDurationMs, maxTimelineWidthDp))
             },
             onSeek = onPlayheadChange,
             onMarkerAdd = onMarkerAdd,
@@ -240,6 +250,7 @@ fun TimelinePanel(
                     dpPerMs = dpPerMs,
                     totalContentWidthDp = totalContentWidthDp,
                     timelineDurationMs = timelineDurationMs,
+                    maxTimelineWidthDp = maxTimelineWidthDp,
                     playheadMs = playheadMs,
                     selectedClipIds = selectedClipIds,
                     snapIndicatorMs = snapIndicatorMs,
@@ -345,14 +356,14 @@ private fun TimelineRuler(
                     .horizontalScroll(scrollState)
             ) {
                 Canvas(
-                    Modifier.width(cappedTimelineWidthDp(timelineDurationMs, dpPerMs).dp)
+                    Modifier.width(cappedTimelineWidthDp(timelineDurationMs, dpPerMs, maxTimelineWidthDp).dp)
                         .fillMaxHeight()
                         .pointerInput(dpPerMs) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
                                 val downDp = down.position.x / density.density
-                                val hit = markerAt(downDp, currentMarkers, dpPerMs, timelineDurationMs)
+                                val hit = markerAt(downDp, currentMarkers, dpPerMs, timelineDurationMs, maxTimelineWidthDp)
                                 if (hit != null) {
                                     onSeek(hit.time.usToMs)
                                     return@awaitEachGesture
@@ -374,12 +385,13 @@ private fun TimelineRuler(
                                         val change = event.changes.first()
                                         val contentDp = change.position.x / density.density
                                         menuXDp = (change.position.x - scrollState.value) / density.density
-                                        menuTimeMs = xToMs(contentDp, dpPerMs, timelineDurationMs)
+                                        menuTimeMs = xToMs(contentDp, dpPerMs, timelineDurationMs, maxTimelineWidthDp)
                                         menuMarkerId = markerAt(
                                             contentDp,
                                             currentMarkers,
                                             dpPerMs,
                                             timelineDurationMs,
+                                            maxTimelineWidthDp,
                                         )?.id
                                         change.consume()
                                     }
@@ -394,12 +406,12 @@ private fun TimelineRuler(
                         else -> 30_000L
                     }
                     val minorMs = majorMs / 5
-                    val visibleMs = visibleDurationMs(timelineDurationMs, dpPerMs)
+                    val visibleMs = visibleDurationMs(timelineDurationMs, dpPerMs, maxTimelineWidthDp)
                     val rangeSpan = exportRange?.let { range ->
                         val startMs = (range.startUs?.usToMs ?: 0L).coerceAtLeast(0L)
                         val endMs = (range.endUs?.usToMs ?: contentEndMs).coerceAtLeast(startMs)
-                        msToX(startMs, dpPerMs, timelineDurationMs) to
-                            msToX(endMs, dpPerMs, timelineDurationMs)
+                        msToX(startMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp) to
+                            msToX(endMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp)
                     }
                     if (rangeSpan != null) {
                         val startX = rangeSpan.first * density.density
@@ -430,12 +442,12 @@ private fun TimelineRuler(
                     val beatTop = h * 0.55f
                     val beatBottom = h * 0.8f
                     for (beatMs in beatMarkersMs) {
-                        val bx = msToX(beatMs, dpPerMs, timelineDurationMs) * density.density
+                        val bx = msToX(beatMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp) * density.density
                         if (bx < 0f || bx > size.width) continue
                         drawLine(beatMarkerColor, Offset(bx, beatTop), Offset(bx, beatBottom), 1f)
                     }
                     for (marker in markers) {
-                        val mx = msToX(marker.time.usToMs, dpPerMs, timelineDurationMs) * density.density
+                        val mx = msToX(marker.time.usToMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp) * density.density
                         if (mx < 0f || mx > size.width) continue
                         drawLine(markerColor, Offset(mx, h * 0.3f), Offset(mx, h), 1.5f)
                         val flag = androidx.compose.ui.graphics.Path().apply {
@@ -448,7 +460,7 @@ private fun TimelineRuler(
                         }
                         drawPath(flag, markerColor)
                     }
-                    val phX = msToX(playheadMs, dpPerMs, timelineDurationMs) * density.density
+                    val phX = msToX(playheadMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp) * density.density
                     if (rangeSpan != null) {
                         val startX = rangeSpan.first * density.density
                         val endX = rangeSpan.second * density.density
@@ -549,11 +561,12 @@ private fun markerAt(
     markers: List<RustMarkerSnapshot>,
     dpPerMs: Float,
     timelineDurationMs: Long,
+    maxTimelineWidthDp: Float,
 ): RustMarkerSnapshot? {
     var best: RustMarkerSnapshot? = null
     var bestDist = MARKER_HIT_TOLERANCE_DP
     for (marker in markers) {
-        val x = msToX(marker.time.usToMs, dpPerMs, timelineDurationMs)
+        val x = msToX(marker.time.usToMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp)
         val dist = kotlin.math.abs(x - xDp)
         if (dist <= bestDist) {
             best = marker
@@ -570,6 +583,7 @@ private fun TrackRow(
     dpPerMs: Float,
     totalContentWidthDp: Dp,
     timelineDurationMs: Long,
+    maxTimelineWidthDp: Float,
     playheadMs: Long,
     selectedClipIds: Set<String>,
     snapIndicatorMs: Long?,
@@ -621,7 +635,7 @@ private fun TrackRow(
     val density = LocalDensity.current
 
     val visibleStartMs = remember(scrollState, dpPerMs, timelineDurationMs, density) {
-        derivedStateOf { xToMs(scrollState.value / density.density, dpPerMs, timelineDurationMs) }
+        derivedStateOf { xToMs(scrollState.value / density.density, dpPerMs, timelineDurationMs, maxTimelineWidthDp) }
     }
     val visibleEndMs = remember(scrollState, dpPerMs, timelineDurationMs, density) {
         derivedStateOf {
@@ -629,6 +643,7 @@ private fun TrackRow(
                 (scrollState.value + scrollState.viewportSize) / density.density,
                 dpPerMs,
                 timelineDurationMs,
+                maxTimelineWidthDp,
             )
         }
     }
@@ -664,8 +679,8 @@ private fun TrackRow(
                 val sameTypeIndex = sameTypeUnlocked.indexOf(track.id)
 
                 track.clips.forEachIndexed { clipIndex, clip ->
-                    val leftDp = msToX(clipStartMs(clip), dpPerMs, timelineDurationMs)
-                    val rightDp = msToX(clipEndMs(clip), dpPerMs, timelineDurationMs)
+                    val leftDp = msToX(clipStartMs(clip), dpPerMs, timelineDurationMs, maxTimelineWidthDp)
+                    val rightDp = msToX(clipEndMs(clip), dpPerMs, timelineDurationMs, maxTimelineWidthDp)
                     val widthDp = (rightDp - leftDp).coerceAtLeast(1f).dp
                     val isSelected = clip.id in selectedClipIds
                     val inMultiSelection = isSelected && selectedClipIds.size > 1
@@ -744,12 +759,12 @@ private fun TrackRow(
                 }
 
                 Box(
-                    Modifier.offset(x = msToX(playheadMs, dpPerMs, timelineDurationMs).dp - 0.5.dp)
+                    Modifier.offset(x = msToX(playheadMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp).dp - 0.5.dp)
                         .width(1.5.dp).fillMaxHeight().background(playheadColor)
                 )
 
                 if (snapIndicatorMs != null) {
-                    val snapDp = msToX(snapIndicatorMs, dpPerMs, timelineDurationMs).dp
+                    val snapDp = msToX(snapIndicatorMs, dpPerMs, timelineDurationMs, maxTimelineWidthDp).dp
                     Canvas(
                         Modifier.offset(x = snapDp - 0.5.dp).width(1.dp).fillMaxHeight()
                     ) {
