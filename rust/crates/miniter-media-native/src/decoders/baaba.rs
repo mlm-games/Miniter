@@ -59,9 +59,20 @@ struct PendingFrame {
     pts_us: i64,
 }
 
+/// Cap on packets fed to the decoder but not yet returned as frames
+/// (queued in the codec + waiting in `frame_buffer`). The baaba Android
+/// input channel is unbounded and its decode thread races ahead of the
+/// caller; without this cap it converts hundreds of full frames ahead of
+/// consumption (gigabytes of RGBA retained in `frame_buffer` on long
+/// files). Fed packets stay compressed in `pending` instead.
+const MAX_INFLIGHT: u32 = 8;
+const MAX_PENDING_BYTES: usize = 64 << 20;
+
 pub struct BaabaBackend {
     input: PlatformVideoDecoderInput,
     output: PlatformVideoDecoderOutput,
+    pending: VecDeque<EncodedVideoPacket>,
+    pending_bytes: usize,
     #[cfg(not(target_arch = "wasm32"))]
     rt: Runtime,
     allowed_fourccs: Vec<u32>,
@@ -154,6 +165,8 @@ impl BaabaBackend {
         Ok(Self {
             input,
             output,
+            pending: VecDeque::new(),
+            pending_bytes: 0,
             #[cfg(not(target_arch = "wasm32"))]
             rt,
             allowed_fourccs: Vec::new(),
@@ -193,6 +206,19 @@ impl BaabaBackend {
             self.sniffed_color,
         )?;
 
+        Ok(())
+    }
+
+    fn feed_pending(&mut self) -> Result<(), DecodeBackendError> {
+        while self.input.queue_size() + (self.frame_buffer.len() as u32) < MAX_INFLIGHT {
+            let Some(packet) = self.pending.pop_front() else {
+                break;
+            };
+            self.pending_bytes = self.pending_bytes.saturating_sub(packet.payload.len());
+            self.input
+                .decode(packet)
+                .map_err(|e| DecodeBackendError::Other(format!("baaba decode: {e}")))?;
+        }
         Ok(())
     }
 
@@ -488,31 +514,30 @@ impl VideoDecoderBackend for BaabaBackend {
             self.sniffed_color = sniff_vp9_color(data);
         }
 
-        if let Some(frame) = self.pop_frame()? {
-            let packet = EncodedVideoPacket {
-                payload: data.to_vec().into(),
-                timestamp: Duration::from_micros(pts_clamped),
-                keyframe: is_sync,
-            };
-            self.input
-                .decode(packet)
-                .map_err(|e| DecodeBackendError::Other(format!("baaba decode: {e}")))?;
-            return Ok(Some(frame));
-        }
-
         let packet = EncodedVideoPacket {
             payload: data.to_vec().into(),
             timestamp: Duration::from_micros(pts_clamped),
             keyframe: is_sync,
         };
-        self.input
-            .decode(packet)
-            .map_err(|e| DecodeBackendError::Other(format!("baaba decode: {e}")))?;
+        self.pending_bytes += packet.payload.len();
+        if self.pending_bytes > MAX_PENDING_BYTES {
+            return Err(DecodeBackendError::Other(
+                "baaba pending queue full".to_string(),
+            ));
+        }
+        self.pending.push_back(packet);
+        self.feed_pending()?;
 
         self.pop_frame()
     }
 
     fn finish(&mut self) -> Result<Option<RgbaFrame>, DecodeBackendError> {
+        while let Some(packet) = self.pending.pop_front() {
+            self.pending_bytes = self.pending_bytes.saturating_sub(packet.payload.len());
+            self.input
+                .decode(packet)
+                .map_err(|e| DecodeBackendError::Other(format!("baaba decode: {e}")))?;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             self.drain_available()?;
@@ -535,6 +560,8 @@ impl VideoDecoderBackend for BaabaBackend {
 
     fn reset(&mut self) {
         self.frame_buffer.clear();
+        self.pending.clear();
+        self.pending_bytes = 0;
         self.flushed = false;
 
         #[cfg(not(target_arch = "wasm32"))]
