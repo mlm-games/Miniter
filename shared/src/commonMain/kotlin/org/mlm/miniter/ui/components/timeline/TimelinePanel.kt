@@ -221,6 +221,7 @@ fun TimelinePanel(
         TimelineRuler(
             timelineDurationMs = timelineDurationMs,
             dpPerMs = dpPerMs,
+            maxTimelineWidthDp = maxTimelineWidthDp,
             playheadMs = playheadMs,
             scrollState = horizontalScrollState,
             beatMarkersMs = beatMarkersMs,
@@ -311,6 +312,7 @@ fun TimelinePanel(
 private fun TimelineRuler(
     timelineDurationMs: Long,
     dpPerMs: Float,
+    maxTimelineWidthDp: Float,
     playheadMs: Long,
     scrollState: ScrollState,
     beatMarkersMs: List<Long>,
