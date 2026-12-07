@@ -434,9 +434,9 @@ dependencies = [
 
 [[package]]
 name = "baabaabaabaabababbababbaa"
-version = "0.3.6"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6339abef6de52c71eaa94f572b8557abf5a7221bd0679f93d31e300ec04b2330"
+checksum = "0f58fa5bfc9bf004dbb1fa25b15d33a291a92bf89b046adcfc81981d54cbc073"
 dependencies = [
  "anodecs",
  "bytes",

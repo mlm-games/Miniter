@@ -211,13 +211,28 @@ impl BaabaBackend {
 
     fn feed_pending(&mut self) -> Result<(), DecodeBackendError> {
         while self.input.queue_size() + (self.frame_buffer.len() as u32) < MAX_INFLIGHT {
-            let Some(packet) = self.pending.pop_front() else {
+            let Some(front) = self.pending.front() else {
                 break;
             };
-            self.pending_bytes = self.pending_bytes.saturating_sub(packet.payload.len());
-            self.input
-                .decode(packet)
-                .map_err(|e| DecodeBackendError::Other(format!("baaba decode: {e}")))?;
+            let packet = EncodedVideoPacket {
+                payload: front.payload.clone(),
+                timestamp: front.timestamp,
+                keyframe: front.keyframe,
+            };
+            match self.input.decode(packet) {
+                Ok(()) => {
+                    let fed = self.pending.pop_front().expect("front checked above");
+                    self.pending_bytes = self.pending_bytes.saturating_sub(fed.payload.len());
+                }
+                Err(baabaabaabaabababbababbaa::Error::WouldBlock) => {
+                    // Upstream queue bound reached: retry this packet on the
+                    // next call instead of failing it into SW fallback.
+                    break;
+                }
+                Err(e) => {
+                    return Err(DecodeBackendError::Other(format!("baaba decode: {e}")));
+                }
+            }
         }
         Ok(())
     }
@@ -532,11 +547,16 @@ impl VideoDecoderBackend for BaabaBackend {
     }
 
     fn finish(&mut self) -> Result<Option<RgbaFrame>, DecodeBackendError> {
-        while let Some(packet) = self.pending.pop_front() {
-            self.pending_bytes = self.pending_bytes.saturating_sub(packet.payload.len());
-            self.input
-                .decode(packet)
-                .map_err(|e| DecodeBackendError::Other(format!("baaba decode: {e}")))?;
+        while !self.pending.is_empty() {
+            self.feed_pending()?;
+            if self.pending.is_empty() {
+                break;
+            }
+            let before = self.frame_buffer.len();
+            self.drain_available()?;
+            if self.frame_buffer.len() == before {
+                break;
+            }
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -546,7 +566,7 @@ impl VideoDecoderBackend for BaabaBackend {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.flushed {
+            if self.flushed && self.pending.is_empty() {
                 return Ok(self.frame_buffer.pop_front());
             }
             self.flushed = true;
