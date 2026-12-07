@@ -85,6 +85,15 @@ private suspend fun seekToPosition(
     postDelayMs: Long = 0
 ) {
     if (durationMs <= 0L) return
+    // The player's own seekTo silently no-ops while its internal duration
+    // is still 0 (buffering after open/clip-switch), even when our caller
+    // already has a fallback duration. Wait briefly for it to become ready
+    // so early seeks land instead of being dropped.
+    var readinessWaits = 0
+    while (playerState.duration <= 0.0 && readinessWaits < 30) {
+        delay(100)
+        readinessWaits++
+    }
     // Seek to 1ms instead of exactly 0: from STATE_ENDED, ExoPlayer keeps
     // the black end frame for a seek to 0 until play() is called, so a
     // paused scrub back to the start would stay black.
