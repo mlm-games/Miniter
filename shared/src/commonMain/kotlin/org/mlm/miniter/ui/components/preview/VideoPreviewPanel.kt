@@ -85,7 +85,11 @@ private suspend fun seekToPosition(
     postDelayMs: Long = 0
 ) {
     if (durationMs <= 0L) return
+    // Seek to 1ms instead of exactly 0: from STATE_ENDED, ExoPlayer keeps
+    // the black end frame for a seek to 0 until play() is called, so a
+    // paused scrub back to the start would stay black.
     val clampedSourceMs = sourceTimeMs.coerceIn(0L, durationMs)
+        .let { if (it == 0L && durationMs > 1L) 1L else it }
     val sliderTarget = (clampedSourceMs.toFloat() / durationMs * maxValue)
         .coerceIn(0f, maxValue)
     if (!sliderTarget.isNaN() && !sliderTarget.isInfinite()) {
