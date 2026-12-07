@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.mlm.miniter.editor.RustProjectStore
 import org.mlm.miniter.preview.CompositePreviewQueue
+import org.mlm.miniter.preview.MAX_PREVIEW_PIXELS
 import org.mlm.miniter.preview.CompositeRequest
 import org.mlm.miniter.preview.ExistingRustCompositeBackend
 import org.mlm.miniter.preview.PixelSize
@@ -1296,7 +1297,7 @@ fun EditorVideoPreview(
 private const val PLAYBACK_MAX_LONG_EDGE = 1280
 private const val PLAYBACK_MAX_PIXELS = 1_048_576
 private const val PAUSED_MAX_LONG_EDGE = 2560
-private const val PAUSED_MAX_PIXELS = 4_194_304
+private val PAUSED_MAX_PIXELS = MAX_PREVIEW_PIXELS.toInt()
 private const val PREVIEW_SUPERSAMPLE = 2
 
 private const val PLAYBACK_FRAME_MAX_LAG_US = 150_000L

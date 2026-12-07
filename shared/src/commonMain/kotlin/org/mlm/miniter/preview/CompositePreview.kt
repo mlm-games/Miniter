@@ -42,6 +42,12 @@ data class PixelSize(
         get() = width.toLong() * height.toLong()
 }
 
+/** The largest preview buffer the queue accepts, in pixels. The panel sizes
+ *  paused frames up to this (supersampled) and playback frames to half of it;
+ *  [CompositePreviewQueue.submit] rejects anything larger, so the two caps
+ *  must come from this one constant or a paused submit crashes the panel. */
+const val MAX_PREVIEW_PIXELS: Long = 4_194_304L
+
 /** Everything a rendered frame is identified by, for accept/reject decisions. */
 data class FrameIdentity(
     val scene: SceneVersion,
@@ -134,7 +140,7 @@ class CompositePreviewQueue(
     ownerScope: CoroutineScope,
     private val backend: CompositeBackend,
     private val maxPlaybackLagUs: Long = 100_000L,
-    private val maxPreviewPixels: Long = 1_048_576L,
+    private val maxPreviewPixels: Long = MAX_PREVIEW_PIXELS,
 ) {
     init {
         require(maxPlaybackLagUs >= 0)
