@@ -630,12 +630,31 @@ fun EditorVideoPreview(
             seekToPosition(audioPlayerState, audioSourceTimeMs, audioFileDurationMs, 999f, 100)
             audioPlayerState.play()
 
-            val startMark = TimeSource.Monotonic.markNow()
-            val startPlayheadMs = playheadMs
+            var startMark = TimeSource.Monotonic.markNow()
+            var startPlayheadMs = playheadMs
             while (isActive) {
                 delay(33)
                 val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-                val newPlayhead = startPlayheadMs + elapsedMs
+                var expectedMs = startPlayheadMs + elapsedMs
+                val externalMs = currentPlayheadMs
+                if (kotlin.math.abs(externalMs - expectedMs) > 250L) {
+                    // Scrubbed externally during playback: re-anchor the loop
+                    // and seek the audio player to the new position.
+                    startPlayheadMs = externalMs
+                    startMark = TimeSource.Monotonic.markNow()
+                    expectedMs = externalMs
+                    if (externalMs in audioStartMs until audioEndMs) {
+                        val audioOffset = externalMs - audioStartMs
+                        seekToPosition(
+                            audioPlayerState,
+                            audioC.sourceStartMs + (audioOffset * audioC.speed).toLong(),
+                            audioFileDurationMs,
+                            999f,
+                            0,
+                        )
+                    }
+                }
+                val newPlayhead = expectedMs
 
                 if (newPlayhead >= audioEndMs) {
                     onPlayheadChange(audioEndMs)
@@ -688,15 +707,49 @@ fun EditorVideoPreview(
             audioPlayerState.pause()
         }
 
-        val startMark = TimeSource.Monotonic.markNow()
-        val startPlayheadMs = playheadMs
+        var startMark = TimeSource.Monotonic.markNow()
+        var startPlayheadMs = playheadMs
 
         while (isActive) {
             delay(33)
 
             val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
             val advancedMs = elapsedMs
-            val newPlayhead = startPlayheadMs + advancedMs
+            var newPlayhead = startPlayheadMs + advancedMs
+
+            val externalMs = currentPlayheadMs
+            if (kotlin.math.abs(externalMs - newPlayhead) > 250L) {
+                // Scrubbed externally during playback: re-anchor the loop
+                // and seek the players to the new position instead of
+                // fighting the drag on the next tick.
+                startPlayheadMs = externalMs
+                startMark = TimeSource.Monotonic.markNow()
+                newPlayhead = externalMs
+                val srcOffset = externalMs - primaryVideo.startMs
+                seekToPosition(
+                    playerState,
+                    primaryVideo.sourceStartMs + (srcOffset * primaryVideo.speed).toLong(),
+                    fullFileDurationMs,
+                    999f,
+                    0,
+                )
+                if (audioSourcePath != null && canPlayAudio && audioStartMs != null &&
+                    audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L
+                ) {
+                    if (externalMs in audioStartMs until audioEndMs) {
+                        val audioOffset = externalMs - audioStartMs
+                        seekToPosition(
+                            audioPlayerState,
+                            audioSourceStartMs + (audioOffset * audioSpeed).toLong(),
+                            audioFileDurationMs,
+                            999f,
+                            0,
+                        )
+                    } else {
+                        audioPlayerState.pause()
+                    }
+                }
+            }
 
             if (newPlayhead >= clipEndMs) {
                 onPlayheadChange(clipEndMs)
@@ -712,6 +765,20 @@ fun EditorVideoPreview(
                 audioPlayerState.pause()
             }
         }
+    }
+
+    // Paused scrubbing: seek the surface player to the playhead so the
+    // preview shows the frame under the playhead (the composite route
+    // already re-renders per playhead change; the surface route otherwise
+    // stays frozen on the last played frame). Relaunching per tick
+    // coalesces fast drags: only the final position completes its seek.
+    LaunchedEffect(playheadMs, isPlaying, primaryVideo?.id, playerReady, fullFileDurationMs, canPlayPrimary) {
+        if (isPlaying) return@LaunchedEffect
+        val video = primaryVideo ?: return@LaunchedEffect
+        if (!canPlayPrimary || !playerReady || fullFileDurationMs <= 0L) return@LaunchedEffect
+        val offsetInClip = (playheadMs - video.startMs).coerceIn(0L, video.durationMs)
+        val sourceTimeMs = video.sourceStartMs + (offsetInClip * video.speed).toLong()
+        seekToPosition(playerState, sourceTimeMs, fullFileDurationMs, 999f, 0)
     }
 
     val primaryLocalUs = if (primaryVideo != null) (playheadMs - primaryVideo.startMs) * 1000L else 0L
