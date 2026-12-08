@@ -1650,6 +1650,11 @@ class ProjectViewModel(
             // do not render as if they belonged to this project.
             _state.update { it.copy(isLoadingThumbnails = true, thumbnails = emptyList()) }
             try {
+                // Same contention rule as the proxy build: don't decode
+                // thumbnails under playback, it starves the player.
+                while (_state.value.isPlaying) {
+                    delay(250)
+                }
                 val thumbs = engine.extractThumbnails(videoPath, 12, 160, 90, hardwareAccelerationEnabled)
                 if (requestId != thumbnailRequestId) return@launch
                 if (thumbnailRequestPath != videoPath) return@launch

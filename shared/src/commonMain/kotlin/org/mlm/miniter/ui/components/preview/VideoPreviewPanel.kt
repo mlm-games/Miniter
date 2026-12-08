@@ -653,19 +653,28 @@ fun EditorVideoPreview(
             seekToPosition(audioPlayerState, audioSourceTimeMs, audioFileDurationMs, 999f, 100)
             audioPlayerState.play()
 
-            var startMark = TimeSource.Monotonic.markNow()
-            var startPlayheadMs = playheadMs
             var lastEmittedMs = playheadMs
+            var ticks = 0
+            val safeSpeed = audioC.speed.takeIf { it > 0.01f } ?: 1f
             while (isActive) {
                 delay(33)
-                val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-                var expectedMs = startPlayheadMs + (elapsedMs * audioC.speed).toLong()
+                ticks++
+                // Follow the player's own clock, not wall time: while the
+                // decoder buffers (open, seek, CPU contention) the playhead
+                // holds still with the frame on screen instead of racing
+                // ahead of it and then jumping.
+                val playerSourceMs = (audioPlayerState.currentTime * 1000.0).toLong()
+                var expectedMs = if (playerSourceMs >= audioC.sourceStartMs &&
+                    playerSourceMs <= audioFileDurationMs * 2L
+                ) {
+                    audioStartMs + ((playerSourceMs - audioC.sourceStartMs) / safeSpeed).toLong()
+                } else {
+                    lastEmittedMs
+                }
                 val externalMs = currentPlayheadMs
-                if (externalMs != lastEmittedMs && kotlin.math.abs(externalMs - expectedMs) > 250L) {
+                if (ticks > 5 && externalMs != lastEmittedMs && kotlin.math.abs(externalMs - expectedMs) > 250L) {
                     // Scrubbed externally during playback: re-anchor the loop
                     // and seek the audio player to the new position.
-                    startPlayheadMs = externalMs
-                    startMark = TimeSource.Monotonic.markNow()
                     expectedMs = externalMs
                     if (externalMs in audioStartMs until audioEndMs) {
                         val audioOffset = externalMs - audioStartMs
@@ -737,24 +746,31 @@ fun EditorVideoPreview(
             audioPlayerState.pause()
         }
 
-        var startMark = TimeSource.Monotonic.markNow()
-        var startPlayheadMs = playheadMs
         var lastEmittedMs = playheadMs
+        var ticks = 0
+        val safeSpeed = primaryVideo.speed.takeIf { it > 0.01f } ?: 1f
 
         while (isActive) {
             delay(33)
+            ticks++
 
-            val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-            val advancedMs = (elapsedMs * primaryVideo.speed).toLong()
-            var newPlayhead = startPlayheadMs + advancedMs
+            // Follow the surface player's clock (see the audio-only loop):
+            // the playhead tracks the frame actually on screen, so decoder
+            // buffering pauses the playhead instead of desyncing from it.
+            val playerSourceMs = (playerState.currentTime * 1000.0).toLong()
+            var newPlayhead = if (playerSourceMs >= primaryVideo.sourceStartMs &&
+                playerSourceMs <= fullFileDurationMs * 2L
+            ) {
+                primaryVideo.startMs + ((playerSourceMs - primaryVideo.sourceStartMs) / safeSpeed).toLong()
+            } else {
+                lastEmittedMs
+            }
 
             val externalMs = currentPlayheadMs
-            if (externalMs != lastEmittedMs && kotlin.math.abs(externalMs - newPlayhead) > 250L) {
+            if (ticks > 5 && externalMs != lastEmittedMs && kotlin.math.abs(externalMs - newPlayhead) > 250L) {
                 // Scrubbed externally during playback: re-anchor the loop
                 // and seek the players to the new position instead of
                 // fighting the drag on the next tick.
-                startPlayheadMs = externalMs
-                startMark = TimeSource.Monotonic.markNow()
                 newPlayhead = externalMs
                 val srcOffset = externalMs - primaryVideo.startMs
                 seekToPosition(
