@@ -274,6 +274,215 @@ fn mix_project_audio_internal(
     })
 }
 
+/// Streaming counterpart of [`mix_project_audio`] for realtime playback:
+/// clips are decoded (and DSP-processed) once up front, then any sample
+/// window of the timeline can be rendered on demand. Playback engines pull
+/// windows sequentially from their output callback and derive the playhead
+/// from samples actually consumed, so picture and sound share one clock.
+/// Ducking envelopes restart per window (an accepted preview-only
+/// approximation; offline export mixes whole-program).
+pub struct RealtimeMixer {
+    config: MixConfig,
+    scheduled: Vec<ScheduledAudioClip>,
+    cache: HashMap<String, DecodedAudio>,
+    processed: HashMap<usize, DecodedAudio>,
+    duration_frames: usize,
+}
+
+impl RealtimeMixer {
+    pub fn new(project: &Project, config: MixConfig) -> Result<Self, AudioMixError> {
+        if config.sample_rate == 0 {
+            return Err(AudioMixError::InvalidSampleRate);
+        }
+        if config.channels == 0 {
+            return Err(AudioMixError::InvalidChannelCount);
+        }
+
+        let mut scheduled = collect_scheduled_audio(project, config);
+        scheduled.sort_by_key(|clip| {
+            clip.audio_filters
+                .iter()
+                .any(|f| matches!(f, AudioFilter::Ducking { .. }))
+        });
+        let duration_frames = scheduled
+            .iter()
+            .map(|clip| clip.timeline_start_frame + clip.timeline_len_frames)
+            .max()
+            .unwrap_or(0);
+
+        let mut cache: HashMap<String, DecodedAudio> = HashMap::new();
+        let mut processed: HashMap<usize, DecodedAudio> = HashMap::new();
+        for (index, clip) in scheduled.iter().enumerate() {
+            if !cache.contains_key(&clip.source_path) {
+                match decode_source_audio(&clip.source_path, None) {
+                    Ok(decoded) => {
+                        cache.insert(clip.source_path.clone(), adapt_audio(decoded, config));
+                    }
+                    Err(DecodeAudioError::NoAudioTrack) => continue,
+                    Err(err) => return Err(AudioMixError::Decode(err)),
+                }
+            }
+            if dsp::has_clip_dsp(&clip.audio_filters) {
+                if let Some(asset) = cache.get(&clip.source_path) {
+                    let asset_frames = asset.frames();
+                    let source_end_frame = clip
+                        .source_end_frame
+                        .unwrap_or(asset_frames)
+                        .min(asset_frames);
+                    let mut done = asset.clone();
+                    let start = clip
+                        .source_start_frame
+                        .saturating_mul(config.channels as usize)
+                        .min(done.samples.len());
+                    let end = source_end_frame
+                        .saturating_mul(config.channels as usize)
+                        .min(done.samples.len());
+                    if start < end {
+                        dsp::apply_clip_dsp(
+                            &mut done.samples[start..end],
+                            config.channels as usize,
+                            config.sample_rate,
+                            &clip.audio_filters,
+                        );
+                    }
+                    processed.insert(index, done);
+                }
+            }
+        }
+
+        Ok(Self {
+            config,
+            scheduled,
+            cache,
+            processed,
+            duration_frames,
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.config.sample_rate
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.config.channels
+    }
+
+    pub fn duration_frames(&self) -> usize {
+        self.duration_frames
+    }
+
+    /// Render `frames` interleaved samples starting at timeline frame
+    /// `start_frame`. Always returns exactly `frames * channels` samples
+    /// (silence outside clips and past the end).
+    pub fn render_window(&self, start_frame: usize, frames: usize) -> Vec<f32> {
+        let out_channels = self.config.channels as usize;
+        let mut out = vec![0.0f32; frames.saturating_mul(out_channels)];
+        if frames == 0 {
+            return out;
+        }
+        let win_end = start_frame.saturating_add(frames);
+
+        for (index, clip) in self.scheduled.iter().enumerate() {
+            let asset = self
+                .processed
+                .get(&index)
+                .or_else(|| self.cache.get(&clip.source_path));
+            let Some(asset) = asset else { continue };
+            let asset_frames = asset.frames();
+            if asset_frames == 0 {
+                continue;
+            }
+            let source_end_frame = clip
+                .source_end_frame
+                .unwrap_or(asset_frames)
+                .min(asset_frames);
+            if clip.source_start_frame >= source_end_frame {
+                continue;
+            }
+
+            let clip_end_frame = clip.timeline_start_frame + clip.timeline_len_frames;
+            let overlap_start = clip.timeline_start_frame.max(start_frame);
+            let overlap_end = clip_end_frame.min(win_end);
+            if overlap_start >= overlap_end {
+                continue;
+            }
+
+            let is_reversed = clip
+                .audio_filters
+                .iter()
+                .any(|f| matches!(f, AudioFilter::Reverse));
+            let ducking = clip.audio_filters.iter().find_map(|f| match f {
+                AudioFilter::Ducking { amount, release_ms } => Some((*amount, *release_ms)),
+                _ => None,
+            });
+            let release_frames = ducking
+                .map(|(_, release_ms)| {
+                    micros_to_frames(release_ms.max(0) * 1_000, self.config.sample_rate).max(1)
+                })
+                .unwrap_or(1);
+            let mut duck_envelope = 0.0f32;
+            let (pan_left, pan_right) = pan_gains(&clip.audio_filters, out_channels);
+
+            for dst_frame in overlap_start..overlap_end {
+                let dst_offset = dst_frame - clip.timeline_start_frame;
+                let is_hold = clip.speed == 0.0;
+                let offset_frames = clip.source_offset_frames(dst_offset, self.config.sample_rate);
+                let src_pos = if is_hold {
+                    (clip.source_start_frame as f64).clamp(0.0, asset_frames.saturating_sub(1) as f64)
+                } else if is_reversed {
+                    source_end_frame as f64 - 1.0 - offset_frames
+                } else {
+                    clip.source_start_frame as f64 + offset_frames
+                };
+                if !is_hold
+                    && (src_pos >= source_end_frame as f64 || src_pos < clip.source_start_frame as f64)
+                {
+                    continue;
+                }
+                let fade_gain = calculate_fade_gain(
+                    dst_offset,
+                    clip.timeline_len_frames,
+                    self.config.sample_rate,
+                    &clip.audio_filters,
+                );
+                let duck_gain = match ducking {
+                    Some((amount, _)) => {
+                        let level = frame_peak(&out, dst_frame - start_frame, out_channels);
+                        let coeff = if level > duck_envelope {
+                            DUCK_ATTACK_COEFF
+                        } else {
+                            (1.0 / release_frames as f32).min(1.0)
+                        };
+                        duck_envelope += (level - duck_envelope) * coeff;
+                        (1.0 - amount.clamp(0.0, 1.0) * duck_envelope.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                    }
+                    None => 1.0,
+                };
+                let effective_gain = clip.gain * fade_gain * duck_gain;
+                if effective_gain > 0.0 {
+                    mix_interpolated_frame(
+                        &mut out,
+                        dst_frame - start_frame,
+                        &asset.samples,
+                        asset_frames,
+                        out_channels,
+                        src_pos,
+                        effective_gain,
+                        pan_left,
+                        pan_right,
+                        clip.source_channel,
+                    );
+                }
+            }
+        }
+
+        for sample in &mut out {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        out
+    }
+}
+
 fn decode_source_audio(
     source_path: &str,
     source_map: Option<&HashMap<String, Vec<u8>>>,
@@ -749,5 +958,54 @@ mod tests {
         clip.speed = -1.0;
         let mixed = mix_project_audio(&project_with(vec![clip]), MixConfig::default()).unwrap();
         assert!(mixed.samples.is_empty(), "a negative speed mixes nothing");
+    }
+
+    #[test]
+    fn realtime_windows_match_offline_mix() {
+        let dir = std::env::temp_dir().join("miniter-realtime-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone-shift.wav");
+        write_tone(&path, 440.0, 2);
+        // Clip starts 0.25s in; windows before it must be silence, windows
+        // after must match the offline mix sample for sample.
+        let clip = audio_clip(&path.display().to_string(), 250_000, 1_000_000);
+        let project = project_with(vec![clip]);
+        let config = MixConfig::default();
+        let offline = mix_project_audio(&project, config).unwrap();
+        let mixer = RealtimeMixer::new(&project, config).unwrap();
+
+        let pre = mixer.render_window(0, 6_000);
+        assert!(pre.iter().all(|s| *s == 0.0), "silence before the clip");
+
+        let w1 = mixer.render_window(12_000, 24_000);
+        let w2 = mixer.render_window(36_000, 24_000);
+        let mut joined = w1.clone();
+        joined.extend_from_slice(&w2);
+        let expect = &offline.samples[12_000 * 2..60_000 * 2];
+        assert_eq!(joined.len(), expect.len());
+        for (got, want) in joined.iter().zip(expect.iter()) {
+            assert!((got - want).abs() < 1e-6, "window render differs from offline mix");
+        }
+
+        let tail = mixer.render_window(59_000, 4_000);
+        assert_eq!(tail.len(), 8_000);
+        assert!(tail[2_000..].iter().all(|s| *s == 0.0), "silence after the clip ends");
+    }
+
+    #[test]
+    fn realtime_window_tracks_track_gain() {
+        let dir = std::env::temp_dir().join("miniter-realtime-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone-gain.wav");
+        write_tone(&path, 440.0, 2);
+        let clip = audio_clip(&path.display().to_string(), 0, 1_000_000);
+        let mut project = project_with(vec![clip]);
+        project.timeline.tracks[0].gain = 0.5;
+        let mixer = RealtimeMixer::new(&project, MixConfig::default()).unwrap();
+        let window = mixer.render_window(0, 48_000);
+        let energy = channel_energy(&window, 2, 0);
+        assert!(energy > 0.0, "gain-scaled clip still sounds");
+        let silence = mixer.render_window(48_000, 1_000);
+        assert!(silence.iter().all(|s| *s == 0.0));
     }
 }
