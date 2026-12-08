@@ -246,7 +246,7 @@ fun ShapedTextOverlay(
                 // The stream's origin is the first baseline; the block's bounds
                 // start at its top edge, so shift down by the ascent.
                 val origin = Offset(0f, -outline.minY)
-                drawGlyphs(outline, fill, stroke, style.outlineWidth * scalePx, style.shadow, origin)
+                drawGlyphs(outline, fill, stroke, style.outlineWidth * scalePx, style.shadow, origin, style.bold, size.height)
             }
         } else {
             // No shaped outline yet (or a font Rust could not load): keep this
@@ -272,6 +272,8 @@ private fun DrawScope.drawGlyphs(
     outlineWidth: Float,
     shadow: Boolean,
     origin: Offset,
+    bold: Boolean = false,
+    fontSizePx: Float = 0f,
 ) {
     if (shadow) {
         drawPath(
@@ -280,8 +282,13 @@ private fun DrawScope.drawGlyphs(
             style = Fill,
         )
     }
-    if (outlineColor != null && outlineWidth >= 1f) {
-        drawPath(outline.pathAt(origin), outlineColor, style = Stroke(width = outlineWidth))
+    if (outlineColor != null && outlineWidth > 0.3f) {
+        drawPath(outline.pathAt(origin), outlineColor, style = Stroke(width = maxOf(1f, outlineWidth)))
+    }
+    if (bold && fontSizePx > 0f) {
+        // Faux bold backstop: the shaped face may be regular-only (bundled
+        // font), in which case a fill-colored stroke fattens the glyphs.
+        drawPath(outline.pathAt(origin), fill, style = Stroke(width = fontSizePx * 0.05f))
     }
     drawPath(outline.pathAt(origin), fill, style = Fill)
 }

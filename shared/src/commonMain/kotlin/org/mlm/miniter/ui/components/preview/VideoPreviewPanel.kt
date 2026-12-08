@@ -457,8 +457,11 @@ fun EditorVideoPreview(
     // it completely, and interop elements do not follow the panel's
     // graphicsLayer transforms — so the Rust composite is the preview route
     // there unconditionally. The hidden surface still plays for audio.
+    // Curved text only exists in the Rust renderer (the shaped-overlay path
+    // has no arc layout), so it must take the composite route to show at all.
+    val hasCurvedText = textOverlays.any { kotlin.math.abs(it.style.curveRadius) >= 0.5f }
     val wantsComposite =
-        isWasmPlatform || !nativeRouteSuffices || (hasVideoLayer && !surfaceReady)
+        isWasmPlatform || !nativeRouteSuffices || (hasVideoLayer && !surfaceReady) || hasCurvedText
 
 
     var visualScale by remember { mutableFloatStateOf(initialVisualScale) }
@@ -792,7 +795,9 @@ fun EditorVideoPreview(
             // The seek-then-play at loop entry can be dropped by the player
             // during prepare (play intent lost, clock frozen at the seek
             // point); re-assert periodically while VM wants playback.
-            if (ticks % 15 == 0 && !playerState.isPlaying) {
+            // (guarded near the clip end: play() at ENDED restarts from 0,
+            // which would loop playback instead of stopping there)
+            if (ticks % 15 == 0 && !playerState.isPlaying && lastEmittedMs < clipEndMs - 300L) {
                 playerState.play()
             }
             val ac = audioClip

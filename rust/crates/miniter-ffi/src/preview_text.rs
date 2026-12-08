@@ -129,7 +129,7 @@ pub fn shape_text_tracked(
             letter_spacing: tracking,
             font_variation_settings: None,
             text_direction: TextDirection::Auto,
-            font_synthesis: FontSynthesis::Unspecified,
+            font_synthesis: FontSynthesis::All,
         };
         let shaped = repose_text::shape_text_with_options_vector(line, size, 0.0, options);
         let Ok(shaped) = shaped else { continue };
@@ -155,7 +155,15 @@ pub fn shape_text_tracked(
                 // Outlines arrive in em units (drawn at Size 1.0): scale by
                 // the em size and translate by the pen position, or the host
                 // draws every glyph at ~1px on the origin and text vanishes.
-                let scaled = |point: [f32; 2]| [pen_x + point[0] * size, baseline - point[1] * size];
+                // Italic shear is applied here because outline extraction
+                // does not apply the layout synthesis skew.
+                let shear = if italic { 0.21 } else { 0.0 };
+                let scaled = |point: [f32; 2]| {
+                    [
+                        pen_x + point[0] * size + point[1] * size * shear,
+                        baseline - point[1] * size,
+                    ]
+                };
                 let points = [scaled(points[0]), scaled(points[1]), scaled(points[2])];
                 for point in points.iter() {
                     track(*point);

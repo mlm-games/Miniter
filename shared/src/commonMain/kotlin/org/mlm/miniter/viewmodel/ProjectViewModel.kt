@@ -1382,7 +1382,12 @@ class ProjectViewModel(
                     // Still images probe with zero duration. give them a default
                     // 5s timeline duration so logos/overlays/PiP just work.
                     // Probe may report hasVideo=false for stills, so key off extension alone.
-                    val durationUs = if (info.durationMs.msToUs <= 0L && isImage) {
+                    // Formats outside the extension list (HEIC/AVIF/JXL from
+                    // phones) still probe as a zero-duration video stream with
+                    // dimensions, so accept those as stills too instead of
+                    // silently skipping the import.
+                    val probedStill = info.durationMs <= 0L && info.hasVideo && info.width > 0 && info.height > 0
+                    val durationUs = if (info.durationMs.msToUs <= 0L && (isImage || probedStill)) {
                         DEFAULT_IMAGE_CLIP_DURATION_US
                     } else {
                         info.durationMs.msToUs
