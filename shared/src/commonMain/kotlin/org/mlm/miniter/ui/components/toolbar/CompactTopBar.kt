@@ -62,13 +62,25 @@ fun CompactTopBar(
 
     TopAppBar(
         title = {
-            Text(
-                text = projectName + if (isDirty) " *" else "",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = projectName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isDirty) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Default.Circle,
+                        contentDescription = "Unsaved changes",
+                        modifier = Modifier.size(8.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         },
         navigationIcon = {
             IconButton(onClick = onBack) {

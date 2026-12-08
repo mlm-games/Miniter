@@ -9,6 +9,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowOutward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.DoneAll
@@ -19,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1389,23 +1396,24 @@ private fun TextClipProperties(
     Text("Position", style = MaterialTheme.typography.labelMedium)
     Spacer(Modifier.height(4.dp))
 
+    // Material arrows only (rotated Outward for diagonals); no unicode glyphs.
     val presets = listOf(
-        "↖" to (0.1f to 0.1f),
-        "↑" to (0.5f to 0.05f),
-        "↗" to (0.9f to 0.1f),
-        "←" to (0.1f to 0.5f),
-        "•" to (0.5f to 0.5f),
-        "→" to (0.9f to 0.5f),
-        "↙" to (0.1f to 0.9f),
-        "↓" to (0.5f to 0.9f),
-        "↘" to (0.9f to 0.9f),
+        Triple(Icons.Default.ArrowOutward, -90f, 0.1f to 0.1f),
+        Triple(Icons.Default.ArrowUpward, 0f, 0.5f to 0.05f),
+        Triple(Icons.Default.ArrowOutward, 0f, 0.9f to 0.1f),
+        Triple(Icons.Default.ArrowBack, 0f, 0.1f to 0.5f),
+        Triple(Icons.Default.Circle, 0f, 0.5f to 0.5f),
+        Triple(Icons.Default.ArrowForward, 0f, 0.9f to 0.5f),
+        Triple(Icons.Default.ArrowOutward, 180f, 0.1f to 0.9f),
+        Triple(Icons.Default.ArrowDownward, 0f, 0.5f to 0.9f),
+        Triple(Icons.Default.ArrowOutward, 90f, 0.9f to 0.9f),
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (row in 0..2) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (col in 0..2) {
-                    val (label, pos) = presets[row * 3 + col]
+                    val (icon, rotation, pos) = presets[row * 3 + col]
                     val isSelected = kotlin.math.abs(style.positionX - pos.first) < 0.15f &&
                             kotlin.math.abs(style.positionY - pos.second) < 0.15f
                     FilterChip(
@@ -1413,7 +1421,13 @@ private fun TextClipProperties(
                         onClick = {
                             onUpdateTextStyle(clip.id, RustTextStyleUpdate(positionX = pos.first, positionY = pos.second))
                         },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                        label = {
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(if (icon == Icons.Default.Circle) 10.dp else 18.dp).rotate(rotation),
+                            )
+                        },
                         modifier = Modifier.size(40.dp),
                     )
                 }

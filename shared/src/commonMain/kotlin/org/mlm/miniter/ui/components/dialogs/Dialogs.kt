@@ -179,7 +179,7 @@ fun NewProjectDialog(
                             modifier = Modifier.weight(1f),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
-                        Text("×", style = MaterialTheme.typography.titleMedium)
+                        Text("x", style = MaterialTheme.typography.titleMedium)
                         OutlinedTextField(
                             value = customHeight,
                             onValueChange = { customHeight = it.filter { c -> c.isDigit() } },

@@ -179,7 +179,7 @@ fun ExportScreen(backStack: NavBackStack<NavKey>) {
             (clip.kind as? RustVideoClipKind)?.height?.takeIf { it > 0 }
         } ?: 0
     val hasSourceDimensions = sourceWidth > 0 && sourceHeight > 0
-    val sourceResolutionText = if (hasSourceDimensions) "${sourceWidth}×${sourceHeight}" else "Unknown"
+    val sourceResolutionText = if (hasSourceDimensions) "${sourceWidth}x${sourceHeight}" else "Unknown"
     val contentEndUs = snapshot?.timeline?.tracks
         ?.flatMap { it.clips }
         ?.maxOfOrNull { it.timelineStartUs + it.timelineDurationUs } ?: 0L
@@ -254,7 +254,7 @@ fun ExportScreen(backStack: NavBackStack<NavKey>) {
     val isAudioOnly = format == RustExportFormat.Opus || format == RustExportFormat.Flac
 
     var hwInfo by remember {
-        mutableStateOf(HwCapabilityInfo(false, "Checking device capabilities…", emptyList()))
+        mutableStateOf(HwCapabilityInfo(false, "Checking device capabilities", emptyList()))
     }
     LaunchedEffect(Unit) {
         hwInfo = withContext(Dispatchers.Default) {
@@ -618,7 +618,7 @@ fun ExportScreen(backStack: NavBackStack<NavKey>) {
                         if (evenW != null && evenH != null && evenW > 0 && evenH > 0 &&
                             (evenW.toString() != draft.widthText.trim() || evenH.toString() != draft.heightText.trim())
                         ) {
-                            MutedLabel("Exports at ${evenW}×${evenH}.")
+                            MutedLabel("Exports at ${evenW}x${evenH}.")
                         }
                     }
                 }
@@ -1463,7 +1463,7 @@ private fun ExportIdleFooter(
     val action: () -> Unit = if (needsOutputPicker && !canStart) onChooseLocation else onStartExport
     val actionLabel = when {
         !exportSupported -> "Export unavailable"
-        needsOutputPicker && !canStart -> "Choose save location…"
+        needsOutputPicker && !canStart -> "Choose save location"
         else -> "Start Export"
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1528,7 +1528,7 @@ private fun ExportProgressFooter(progress: ExportProgress, onCancelExport: () ->
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        progress.phase.ifBlank { "Exporting…" },
+                        progress.phase.ifBlank { "Exporting" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -1576,7 +1576,7 @@ private fun ExportProgressFooter(progress: ExportProgress, onCancelExport: () ->
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            progress.phase.ifBlank { "Exporting…" },
+                            progress.phase.ifBlank { "Exporting" },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,

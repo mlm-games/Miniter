@@ -23,7 +23,6 @@ fun PlaybackControls(
     onSeekRelative: (Long) -> Unit,
     onStop: () -> Unit = {},
     projectName: String = "",
-    isDirty: Boolean = false,
     trackCount: Int = 0,
     clipCount: Int = 0,
     backgroundJobs: Int = 0,
@@ -128,7 +127,7 @@ fun PlaybackControls(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        projectName + if (isDirty) " •" else "",
+                        projectName,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

@@ -152,8 +152,13 @@ pub fn shape_text_tracked(
             let pen_x = origin + glyph.x;
             for command in outline.iter() {
                 let (tag, points) = command_points(command);
+                // Outlines arrive in em units (drawn at Size 1.0): scale by
+                // the em size and translate by the pen position, or the host
+                // draws every glyph at ~1px on the origin and text vanishes.
+                let scaled = |point: [f32; 2]| [pen_x + point[0] * size, baseline - point[1] * size];
+                let points = [scaled(points[0]), scaled(points[1]), scaled(points[2])];
                 for point in points.iter() {
-                    track([pen_x + point[0] * size, baseline - point[1] * size]);
+                    track(*point);
                 }
                 commands.push((tag, points[0], points[1], points[2]));
             }

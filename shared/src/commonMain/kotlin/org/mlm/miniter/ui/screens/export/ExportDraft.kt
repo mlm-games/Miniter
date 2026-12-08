@@ -43,7 +43,7 @@ data class ExportDraft(
             } else if (width == null || height == null || width <= 0 || height <= 0) {
                 errors["resolution"] = "Resolution must be positive whole numbers."
             } else if (width > 7680 || height > 7680) {
-                errors["resolution"] = "Resolution is capped at 7680×7680."
+                errors["resolution"] = "Resolution is capped at 7680x7680."
             }
             evenWidth = if (width != null && width > 0) (width / 2) * 2 else 0
             evenHeight = if (height != null && height > 0) (height / 2) * 2 else 0
@@ -126,5 +126,5 @@ fun effectiveResolutionText(
     if (isAudioOnly) return "Audio only"
     val w = widthText.trim().toIntOrNull()?.takeIf { it > 0 } ?: sourceWidth.takeIf { it > 0 }
     val h = heightText.trim().toIntOrNull()?.takeIf { it > 0 } ?: sourceHeight.takeIf { it > 0 }
-    return if (w != null && h != null) "${w}×${h}" else "Source"
+    return if (w != null && h != null) "${w}x${h}" else "Source"
 }

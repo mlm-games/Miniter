@@ -221,7 +221,7 @@ fun ProjectScreen(
                         current = 0,
                         total = 0,
                         currentFile = null,
-                        stage = "Loading…",
+                        stage = "Loading",
                         fraction = null,
                     )
                 )
@@ -333,7 +333,6 @@ fun ProjectScreen(
                 vm.seekToStart()
             },
             projectName = snapshot?.meta?.name ?: videoName,
-            isDirty = isDirty,
             trackCount = snapshot?.timeline?.tracks?.size ?: 0,
             clipCount = snapshot?.timeline?.tracks?.sumOf { it.clips.size } ?: 0,
             backgroundJobs = listOf(

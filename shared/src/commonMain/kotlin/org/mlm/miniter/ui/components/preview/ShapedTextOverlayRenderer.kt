@@ -250,10 +250,12 @@ fun ShapedTextOverlay(
             }
         } else {
             // No shaped outline yet (or a font Rust could not load): keep this
-            // block's footprint so the gesture still has a target.
+            // block's footprint so the gesture still has a target, and draw
+            // the text plainly — an invisible fallback hides shaping failures
+            // completely, which is how the units bug presented (no text at all).
             Text(
                 text = text,
-                color = Color.Transparent,
+                color = fill,
                 fontSize = (style.fontSize.coerceAtLeast(1f) * scalePx).sp,
                 maxLines = 1,
                 softWrap = false,

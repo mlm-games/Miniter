@@ -32,7 +32,7 @@ fun ImportProgressBanner(progress: ImportProgress) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (isDeterminate) {
-                            "${progress.stage} · ${progress.current}/${progress.total}"
+                            "${progress.stage}: ${progress.current}/${progress.total}"
                         } else {
                             progress.stage
                         },
