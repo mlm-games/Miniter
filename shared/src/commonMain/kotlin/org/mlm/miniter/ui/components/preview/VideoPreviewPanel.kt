@@ -730,16 +730,31 @@ fun EditorVideoPreview(
         val clipEndMs = primaryVideo.startMs + primaryVideo.durationMs
         val offsetInClip = playheadMs - primaryVideo.startMs
         val sourceTimeMs = primaryVideo.sourceStartMs + (offsetInClip * primaryVideo.speed).toLong()
-        seekToPosition(playerState, sourceTimeMs, fullFileDurationMs, 999f, 100)
-
-        playerState.play()
 
         val audioStartMs = audioClip?.startMs
         val audioEndMs = audioClip?.let { it.startMs + it.durationMs }
         val audioSpeed = audioClip?.speed ?: 1f
         val audioSourceStartMs = audioClip?.sourceStartMs ?: 0L
 
-        if (audioSourcePath != null && canPlayAudio && audioStartMs != null && audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L) {
+        // Split import puts a captioned twin on the audio track from the
+        // same file, aligned. Playing it through a second player means two
+        // full decode pipelines for one file competing for CPU (audible
+        // stutter, clock lag). When the clips are still aligned twins,
+        // take the audio through the video player itself (its volume is 0
+        // by construction in that case) and never start the second player.
+        val singlePlayerAudio = audioClip != null && audioSourcePath != null &&
+            audioSourcePath == primaryVideo.sourcePath &&
+            kotlin.math.abs(audioClip.sourceStartMs - primaryVideo.sourceStartMs) < 250L &&
+            kotlin.math.abs(audioClip.startMs - primaryVideo.startMs) < 250L
+        if (singlePlayerAudio) {
+            playerState.volume = audioVolume.coerceIn(0f, 1f)
+        }
+
+        seekToPosition(playerState, sourceTimeMs, fullFileDurationMs, 999f, 100)
+
+        playerState.play()
+
+        if (!singlePlayerAudio && audioSourcePath != null && canPlayAudio && audioStartMs != null && audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L) {
             if (playheadMs in audioStartMs until audioEndMs) {
                 val audioOffset = playheadMs - audioStartMs
                 val audioSourceTimeMs = audioSourceStartMs + (audioOffset * audioSpeed).toLong()
@@ -766,7 +781,7 @@ fun EditorVideoPreview(
             // follows it below; embedded-only audio shares the video
             // player's clock already. Buffering on the master side pauses
             // the playhead with the frame on screen instead of racing it.
-            val separateAudio = audioSourcePath != null && canPlayAudio && audioClip != null &&
+            val separateAudio = !singlePlayerAudio && audioSourcePath != null && canPlayAudio && audioClip != null &&
                 audioPlayerReady && audioFileDurationMs > 0L &&
                 audioStartMs != null && audioEndMs != null
             val masterSourceMs = if (separateAudio) {
@@ -807,7 +822,7 @@ fun EditorVideoPreview(
                     999f,
                     0,
                 )
-                if (audioSourcePath != null && canPlayAudio && audioStartMs != null &&
+                if (!singlePlayerAudio && audioSourcePath != null && canPlayAudio && audioStartMs != null &&
                     audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L
                 ) {
                     if (externalMs in audioStartMs until audioEndMs) {
