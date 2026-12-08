@@ -291,6 +291,17 @@ pub struct RealtimeMixer {
 
 impl RealtimeMixer {
     pub fn new(project: &Project, config: MixConfig) -> Result<Self, AudioMixError> {
+        Self::new_with_source_map(project, config, None)
+    }
+
+    /// As [`RealtimeMixer::new`], decoding sources from `source_map`
+    /// (path → bytes) instead of the filesystem — the wasm registered-file
+    /// path, where clip paths are names, not disk locations.
+    pub fn new_with_source_map(
+        project: &Project,
+        config: MixConfig,
+        source_map: Option<&HashMap<String, Vec<u8>>>,
+    ) -> Result<Self, AudioMixError> {
         if config.sample_rate == 0 {
             return Err(AudioMixError::InvalidSampleRate);
         }
@@ -314,7 +325,7 @@ impl RealtimeMixer {
         let mut processed: HashMap<usize, DecodedAudio> = HashMap::new();
         for (index, clip) in scheduled.iter().enumerate() {
             if !cache.contains_key(&clip.source_path) {
-                match decode_source_audio(&clip.source_path, None) {
+                match decode_source_audio(&clip.source_path, source_map) {
                     Ok(decoded) => {
                         cache.insert(clip.source_path.clone(), adapt_audio(decoded, config));
                     }
