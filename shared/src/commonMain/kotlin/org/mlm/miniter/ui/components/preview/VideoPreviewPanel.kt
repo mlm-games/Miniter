@@ -760,22 +760,37 @@ fun EditorVideoPreview(
             delay(33)
             ticks++
 
-            // Follow the surface player's clock (see the audio-only loop):
-            // the playhead tracks the frame actually on screen, so decoder
-            // buffering pauses the playhead instead of desyncing from it.
-            val playerSourceMs = (playerState.currentTime * 1000.0).toLong()
+            // Follow the master player's clock (see the audio-only loop):
+            // with a separate audio track playing, audio is the master
+            // (the audio device clock does not drift) and the video player
+            // follows it below; embedded-only audio shares the video
+            // player's clock already. Buffering on the master side pauses
+            // the playhead with the frame on screen instead of racing it.
+            val separateAudio = audioSourcePath != null && canPlayAudio && audioClip != null &&
+                audioPlayerReady && audioFileDurationMs > 0L &&
+                audioStartMs != null && audioEndMs != null
+            val masterSourceMs = if (separateAudio) {
+                (audioPlayerState.currentTime * 1000.0).toLong()
+            } else {
+                (playerState.currentTime * 1000.0).toLong()
+            }
             // The seek-then-play at loop entry can be dropped by the player
             // during prepare (play intent lost, clock frozen at the seek
             // point); re-assert periodically while VM wants playback.
             if (ticks % 15 == 0 && !playerState.isPlaying) {
                 playerState.play()
             }
-            var newPlayhead = if (playerSourceMs >= primaryVideo.sourceStartMs &&
-                playerSourceMs <= fullFileDurationMs * 2L
-            ) {
-                primaryVideo.startMs + ((playerSourceMs - primaryVideo.sourceStartMs) / safeSpeed).toLong()
-            } else {
-                lastEmittedMs
+            val ac = audioClip
+            var newPlayhead = when {
+                separateAudio && ac != null && masterSourceMs >= ac.sourceStartMs &&
+                    masterSourceMs <= audioFileDurationMs * 2L -> {
+                    val acSpeed = ac.speed.takeIf { it > 0.01f } ?: 1f
+                    ac.startMs + ((masterSourceMs - ac.sourceStartMs) / acSpeed).toLong()
+                }
+                !separateAudio && masterSourceMs >= primaryVideo.sourceStartMs &&
+                    masterSourceMs <= fullFileDurationMs * 2L ->
+                    primaryVideo.startMs + ((masterSourceMs - primaryVideo.sourceStartMs) / safeSpeed).toLong()
+                else -> lastEmittedMs
             }
 
             val externalMs = currentPlayheadMs
@@ -807,6 +822,24 @@ fun EditorVideoPreview(
                     } else {
                         audioPlayerState.pause()
                     }
+                }
+            }
+
+            // Video follows the audio master: correct only the video
+            // player (a visual seek is inaudible; reseeking audio clicks).
+            if (separateAudio && !playerState.isLoading && ticks > 2 &&
+                newPlayhead in primaryVideo.startMs until clipEndMs
+            ) {
+                val expectedVideoSourceMs = primaryVideo.sourceStartMs +
+                    ((newPlayhead - primaryVideo.startMs) * safeSpeed).toLong()
+                val videoPosMs = (playerState.currentTime * 1000.0).toLong()
+                if (kotlin.math.abs(videoPosMs - expectedVideoSourceMs) > 250L &&
+                    fullFileDurationMs > 0L
+                ) {
+                    val target = (expectedVideoSourceMs.toFloat() / fullFileDurationMs * 999f)
+                        .coerceIn(0f, 999f)
+                    playerState.sliderPos = target
+                    playerState.seekTo(target)
                 }
             }
 
