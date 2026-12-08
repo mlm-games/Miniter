@@ -242,6 +242,7 @@ fun ProjectScreen(
             isPlaying = isPlaying,
             onPlayingChange = { vm.setPlaying(it) },
             onPlayheadChange = { vm.seekTo(it) },
+            onPlaybackPlayhead = { vm.seekToFromPlayback(it) },
             thumbnailFallback = uiState.thumbnails.firstOrNull(),
             selectedClipId = selectedClipId,
             transformFilter = effectiveTransformFilter,

@@ -1012,6 +1012,11 @@ class ProjectViewModel(
 
     fun seekTo(ms: Long) = setPlayhead(computeSnapPosition(ms, includePlayhead = false))
 
+    // Playback-loop emissions must not snap: snapping a tick near a clip
+    // edge back onto the edge pins the playhead there (the loop reads the
+    // snapped value as an external seek and re-anchors to it every tick).
+    fun seekToFromPlayback(ms: Long) = setPlayhead(ms)
+
     fun seekRelative(deltaMs: Long) {
         val current = _state.value.playheadMs
         val maxMs = if (rustStore.snapshot.value != null) {

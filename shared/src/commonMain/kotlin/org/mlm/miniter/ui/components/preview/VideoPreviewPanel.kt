@@ -323,6 +323,7 @@ fun EditorVideoPreview(
     isPlaying: Boolean,
     onPlayingChange: (Boolean) -> Unit,
     onPlayheadChange: (Long) -> Unit,
+    onPlaybackPlayhead: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
     thumbnailFallback: ImageData? = null,
     onVisualTransformChange: ((scale: Float, translateX: Float, translateY: Float) -> Unit)? = null,
@@ -489,6 +490,12 @@ fun EditorVideoPreview(
     }
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
+    // Playback-loop emissions go through a non-snapping setter: routing them
+    // through the scrub seek snaps ticks near clip edges back onto the edge,
+    // which the loop then reads as an external seek and re-anchors to,
+    // pinning playback at the clip start (audio keeps playing over a frozen
+    // first frame).
+    val playbackEmit by rememberUpdatedState(onPlaybackPlayhead ?: onPlayheadChange)
     val currentAutoKeyframeEnabled by rememberUpdatedState(autoKeyframeEnabled)
     val currentOnSetKeyframe by rememberUpdatedState(onSetKeyframe)
 
@@ -646,12 +653,13 @@ fun EditorVideoPreview(
 
             var startMark = TimeSource.Monotonic.markNow()
             var startPlayheadMs = playheadMs
+            var lastEmittedMs = playheadMs
             while (isActive) {
                 delay(33)
                 val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
                 var expectedMs = startPlayheadMs + (elapsedMs * audioC.speed).toLong()
                 val externalMs = currentPlayheadMs
-                if (kotlin.math.abs(externalMs - expectedMs) > 250L) {
+                if (externalMs != lastEmittedMs && kotlin.math.abs(externalMs - expectedMs) > 250L) {
                     // Scrubbed externally during playback: re-anchor the loop
                     // and seek the audio player to the new position.
                     startPlayheadMs = externalMs
@@ -671,14 +679,15 @@ fun EditorVideoPreview(
                 val newPlayhead = expectedMs
 
                 if (newPlayhead >= audioEndMs) {
-                    onPlayheadChange(audioEndMs)
+                    playbackEmit(audioEndMs)
                     onPlayingChange(false)
                     playerState.pause()
                     audioPlayerState.pause()
                     break
                 }
 
-                onPlayheadChange(newPlayhead)
+                lastEmittedMs = newPlayhead
+                playbackEmit(newPlayhead)
             }
             return@LaunchedEffect
         }
@@ -723,6 +732,7 @@ fun EditorVideoPreview(
 
         var startMark = TimeSource.Monotonic.markNow()
         var startPlayheadMs = playheadMs
+        var lastEmittedMs = playheadMs
 
         while (isActive) {
             delay(33)
@@ -732,7 +742,7 @@ fun EditorVideoPreview(
             var newPlayhead = startPlayheadMs + advancedMs
 
             val externalMs = currentPlayheadMs
-            if (kotlin.math.abs(externalMs - newPlayhead) > 250L) {
+            if (externalMs != lastEmittedMs && kotlin.math.abs(externalMs - newPlayhead) > 250L) {
                 // Scrubbed externally during playback: re-anchor the loop
                 // and seek the players to the new position instead of
                 // fighting the drag on the next tick.
@@ -766,14 +776,15 @@ fun EditorVideoPreview(
             }
 
             if (newPlayhead >= clipEndMs) {
-                onPlayheadChange(clipEndMs)
+                playbackEmit(clipEndMs)
                 onPlayingChange(false)
                 playerState.pause()
                 audioPlayerState.pause()
                 break
             }
 
-            onPlayheadChange(newPlayhead)
+            lastEmittedMs = newPlayhead
+            playbackEmit(newPlayhead)
 
             if (audioEndMs != null && newPlayhead >= audioEndMs) {
                 audioPlayerState.pause()
