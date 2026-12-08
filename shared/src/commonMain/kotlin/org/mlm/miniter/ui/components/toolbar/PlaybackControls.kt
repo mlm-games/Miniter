@@ -21,6 +21,12 @@ fun PlaybackControls(
     onSeekToStart: () -> Unit,
     onSeekToEnd: () -> Unit,
     onSeekRelative: (Long) -> Unit,
+    onStop: () -> Unit = {},
+    projectName: String = "",
+    isDirty: Boolean = false,
+    trackCount: Int = 0,
+    clipCount: Int = 0,
+    backgroundJobs: Int = 0,
 ) {
     Surface(
         tonalElevation = 1.dp,
@@ -85,6 +91,13 @@ fun PlaybackControls(
                     }
 
                     IconButton(
+                        onClick = onStop,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Default.Stop, "Stop", Modifier.size(20.dp))
+                    }
+
+                    IconButton(
                         onClick = { onSeekRelative(5000) },
                         modifier = Modifier.size(36.dp),
                     ) {
@@ -106,6 +119,36 @@ fun PlaybackControls(
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.End,
                 )
+            }
+
+            if (trackCount > 0 || projectName.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        projectName + if (isDirty) " •" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    Text(
+                        "Timeline: $trackCount tracks, $clipCount clips",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (backgroundJobs > 0) {
+                        Text(
+                            "$backgroundJobs background job(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }

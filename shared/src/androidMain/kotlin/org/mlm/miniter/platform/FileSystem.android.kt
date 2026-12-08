@@ -175,7 +175,7 @@ internal data class PreparedOutputPath(
 internal const val NATIVE_INPUTS_MAX_BYTES = 500L * 1024L * 1024L
 internal const val NATIVE_INPUTS_MAX_FILES = 50
 
-internal fun pruneNativeInputs(dir: File) {
+internal fun pruneNativeInputs(dir: File, keepFile: File? = null) {
     try {
         val files = dir.listFiles()?.filter { it.isFile } ?: return
         var totalBytes = files.sumOf { it.length() }
@@ -184,6 +184,10 @@ internal fun pruneNativeInputs(dir: File) {
         val sorted = files.sortedBy { it.lastModified() }
         for (file in sorted) {
             if (remaining <= NATIVE_INPUTS_MAX_FILES && totalBytes <= NATIVE_INPUTS_MAX_BYTES) break
+            // The file just staged is the one the caller is about to open: a
+            // single input larger than the whole cache budget must survive
+            // (evicting it made importing any >500MB video fail with ENOENT).
+            if (keepFile != null && file.absolutePath == keepFile.absolutePath) continue
             val size = file.length()
             if (file.delete()) {
                 totalBytes -= size
@@ -213,13 +217,13 @@ internal suspend fun materializeReadablePath(path: String): String = withContext
 
     if (!stagedValid) {
         context.contentResolver.openInputStream(uri)?.use { input ->
-            outFile.outputStream().use { output -> input.copyTo(output) }
+            outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 1024 * 1024) }
         } ?: throw FileNotFoundException("Cannot open input URI: $path")
     } else {
         outFile.setLastModified(System.currentTimeMillis())
     }
 
-    pruneNativeInputs(dir)
+    pruneNativeInputs(dir, keepFile = outFile)
 
     outFile.absolutePath
 }

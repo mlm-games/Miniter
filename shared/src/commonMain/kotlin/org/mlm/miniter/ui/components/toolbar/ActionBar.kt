@@ -40,6 +40,8 @@ fun ActionBar(
     markersCount: Int = 0,
     markersPanelOpen: Boolean = false,
     onToggleMarkersPanel: () -> Unit = {},
+    snapEnabled: Boolean = true,
+    onToggleSnap: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -167,6 +169,12 @@ fun ActionBar(
                 label = if (markersCount > 0) "Markers ($markersCount)" else "Markers",
                 onClick = onToggleMarkersPanel,
                 highlighted = markersPanelOpen,
+            )
+            ActionChip(
+                icon = Icons.Default.Straighten,
+                label = "Snap",
+                onClick = onToggleSnap,
+                highlighted = snapEnabled,
             )
         }
     }

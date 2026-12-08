@@ -82,8 +82,8 @@ expect class RustCoreSession {
         fun detectBeats(path: String): BeatTrack
         fun probeVideo(path: String): VideoInfo
         fun applyMasks(rgba: ByteArray, width: Int, height: Int, masksJson: String): ByteArray
-        suspend fun extractThumbnail(path: String, timestampUs: Long, hardwareAcceleration: Boolean): ImageData
-        suspend fun extractThumbnails(path: String, count: Int, durationUs: Long, hardwareAcceleration: Boolean): List<ImageData>
+        suspend fun extractThumbnail(path: String, timestampUs: Long, hardwareAcceleration: Boolean, width: Int, height: Int): ImageData
+        suspend fun extractThumbnails(path: String, count: Int, durationUs: Long, hardwareAcceleration: Boolean, width: Int, height: Int): List<ImageData>
         fun exportProjectJson(projectJson: String, outputPath: String): Boolean
         fun cancelExport()
         fun exportProgress(): UInt

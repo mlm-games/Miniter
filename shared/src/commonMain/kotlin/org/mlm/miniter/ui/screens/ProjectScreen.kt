@@ -194,6 +194,17 @@ fun ProjectScreen(
             onExport = { backStack.add(Route.Export(savePath ?: "")) },
             onImport = { importPicker.launch() },
             onImportSubtitles = { subtitlePicker.launch() },
+            undoLabel = uiState.undoLabel,
+            redoLabel = uiState.redoLabel,
+            onSaveAs = { showSaveAs = true },
+            onSelectAll = { vm.selectAllClips() },
+            onDeselectClip = { vm.clearClipSelection() },
+            onSplitClip = { selectedClipId?.let { vm.splitClipAtPlayhead(it) } },
+            onDuplicateClip = { vm.duplicateSelectedClips() },
+            onDeleteClip = { vm.deleteSelectedClip() },
+            hasSelection = selectedClipId != null,
+            onToggleMarkers = { markersPanelOpen = !markersPanelOpen },
+            onOpenProperties = { showPropertiesSheet = true },
         )
 
         when {
@@ -246,6 +257,10 @@ fun ProjectScreen(
                 if (selectedClipId != null) vm.commitEdit()
             },
             autoKeyframeEnabled = autoKeyframeEnabled,
+            onTextClipSelected = { clipId ->
+                vm.selectClip(clipId)
+                showPropertiesSheet = true
+            },
             onTextPositionChanged = { clipId, x, y ->
                 vm.updateTextClipStyle(clipId, RustTextStyleUpdate(positionX = x, positionY = y))
             },
@@ -308,6 +323,21 @@ fun ProjectScreen(
             onSeekToStart = { vm.seekToStart() },
             onSeekToEnd = { vm.seekToEnd() },
             onSeekRelative = { vm.seekRelative(it) },
+            onStop = {
+                vm.setPlaying(false)
+                vm.seekToStart()
+            },
+            projectName = snapshot?.meta?.name ?: videoName,
+            isDirty = isDirty,
+            trackCount = snapshot?.timeline?.tracks?.size ?: 0,
+            clipCount = snapshot?.timeline?.tracks?.sumOf { it.clips.size } ?: 0,
+            backgroundJobs = listOf(
+                autoReframeRunning,
+                stabilizeRunning,
+                maskTrackRunning,
+                removeSilenceRunning,
+                sceneDetectRunning,
+            ).count { it },
         )
 
         ActionBar(
@@ -335,6 +365,8 @@ fun ProjectScreen(
             markersCount = snapshot?.markers?.size ?: 0,
             markersPanelOpen = markersPanelOpen,
             onToggleMarkersPanel = { markersPanelOpen = !markersPanelOpen },
+            snapEnabled = uiState.snapEnabled,
+            onToggleSnap = { vm.toggleSnap() },
         )
 
         HorizontalDivider(thickness = 0.5.dp)

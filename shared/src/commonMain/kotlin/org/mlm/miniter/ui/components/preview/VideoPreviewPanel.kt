@@ -336,6 +336,7 @@ fun EditorVideoPreview(
     onDragStart: (() -> Unit)? = null,
     autoKeyframeEnabled: Boolean = false,
     onSetKeyframe: ((clipId: String, playheadMs: Long, scale: Float, tx: Float, ty: Float, rot: Float) -> Unit)? = null,
+    onTextClipSelected: ((clipId: String) -> Unit)? = null,
     onTextPositionChanged: ((clipId: String, positionX: Float, positionY: Float) -> Unit)? = null,
     onTextFontSizeChanged: ((clipId: String, fontSize: Float) -> Unit)? = null,
     onTextDragStart: (() -> Unit)? = null,
@@ -648,7 +649,7 @@ fun EditorVideoPreview(
             while (isActive) {
                 delay(33)
                 val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-                var expectedMs = startPlayheadMs + elapsedMs
+                var expectedMs = startPlayheadMs + (elapsedMs * audioC.speed).toLong()
                 val externalMs = currentPlayheadMs
                 if (kotlin.math.abs(externalMs - expectedMs) > 250L) {
                     // Scrubbed externally during playback: re-anchor the loop
@@ -727,7 +728,7 @@ fun EditorVideoPreview(
             delay(33)
 
             val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
-            val advancedMs = elapsedMs
+            val advancedMs = (elapsedMs * primaryVideo.speed).toLong()
             var newPlayhead = startPlayheadMs + advancedMs
 
             val externalMs = currentPlayheadMs
@@ -1050,10 +1051,8 @@ fun EditorVideoPreview(
         wantsComposite,
     ) {
         if (scene == null || visibleMedia.isEmpty() || !wantsComposite) {
-            if (!isPlaying) {
-                compositeFrame = null
-                compositePlayheadUs = Long.MIN_VALUE
-            }
+            compositeFrame = null
+            compositePlayheadUs = Long.MIN_VALUE
             previewQueue.invalidate()
             return@LaunchedEffect
         }
@@ -1160,7 +1159,7 @@ fun EditorVideoPreview(
                             )
                         }
 
-                        if (compositeBitmap != null && compositeIsFresh) {
+                        if (wantsComposite && compositeBitmap != null && compositeIsFresh) {
                             Image(
                                 bitmap = compositeBitmap,
                                 contentDescription = "Preview",
@@ -1213,6 +1212,17 @@ fun EditorVideoPreview(
                                         alignment = style.alignment,
                                     )
                                     IntOffset(anchor.x.toInt(), anchor.y.toInt())
+                                }
+                                .pointerInput(textOverlay.id, isPlaying) {
+                                    if (isPlaying) return@pointerInput
+                                    // Tap or long-press selects the clip (and the
+                                    // caller opens its properties), so editing a
+                                    // title does not start with hunting for the
+                                    // Properties button.
+                                    detectTapGestures(
+                                        onTap = { onTextClipSelected?.invoke(textOverlay.id) },
+                                        onLongPress = { onTextClipSelected?.invoke(textOverlay.id) },
+                                    )
                                 }
                                 .pointerInput(textOverlay.id, isPlaying, contentArea) {
                                     if (isPlaying) return@pointerInput
@@ -1267,6 +1277,13 @@ fun EditorVideoPreview(
                             session = previewSession,
                             interactionOnly = wordsDrawnByComposite,
                             modifier = Modifier
+                                .pointerInput(subtitle.id, isPlaying) {
+                                    if (isPlaying) return@pointerInput
+                                    detectTapGestures(
+                                        onTap = { onTextClipSelected?.invoke(subtitle.id) },
+                                        onLongPress = { onTextClipSelected?.invoke(subtitle.id) },
+                                    )
+                                }
                                 .onSizeChanged { subtitleBox = it }
                                 .offset {
                                     val anchor = subtitleAnchorOffset(

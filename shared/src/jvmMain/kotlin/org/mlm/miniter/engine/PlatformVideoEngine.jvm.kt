@@ -130,20 +130,7 @@ actual class PlatformVideoEngine actual constructor() {
 
         if (durationUs <= 0L) return@withContext emptyList()
 
-        val frames = RustCoreSession.extractThumbnails(path, count, durationUs, hardwareAcceleration)
-
-        frames.map { frame ->
-            ensureActive()
-            val rgba = frame.pixels
-            val fw = frame.width
-            val fh = frame.height
-
-            if (width > 0 && height > 0 && (fw != width || fh != height)) {
-                scaleRgba(rgba, fw, fh, width, height)
-            } else {
-                ImageData(fw, fh, rgba)
-            }
-        }
+        RustCoreSession.extractThumbnails(path, count, durationUs, hardwareAcceleration, width, height)
     }
 
     actual suspend fun extractSingleThumbnail(
@@ -154,17 +141,8 @@ actual class PlatformVideoEngine actual constructor() {
         hardwareAcceleration: Boolean,
     ): ThumbnailResult = withContext(Dispatchers.IO) {
         try {
-            val frame = RustCoreSession.extractThumbnail(path, timestampMs * 1000L, hardwareAcceleration)
-            val rgba = frame.pixels
-            val fw = frame.width
-            val fh = frame.height
-
-            val image = if (width > 0 && height > 0 && (fw != width || fh != height)) {
-                scaleRgba(rgba, fw, fh, width, height)
-            } else {
-                ImageData(fw, fh, rgba)
-            }
-            ThumbnailResult.Success(image)
+            val frame = RustCoreSession.extractThumbnail(path, timestampMs * 1000L, hardwareAcceleration, width, height)
+            ThumbnailResult.Success(frame)
         } catch (e: Exception) {
             e.printStackTrace()
             ThumbnailResult.Error(e.message?.removePrefix("detail=") ?: "Unknown error")
@@ -212,34 +190,3 @@ actual class PlatformVideoEngine actual constructor() {
     }
 }
 
-private fun scaleRgba(
-    src: ByteArray,
-    srcW: Int,
-    srcH: Int,
-    dstW: Int,
-    dstH: Int,
-): ImageData {
-    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-        return ImageData(1, 1, ByteArray(4))
-    }
-    if (src.size.toLong() != srcW.toLong() * srcH * 4) {
-        return ImageData(dstW, dstH, ByteArray(dstW * dstH * 4))
-    }
-    if (dstW.toLong() * dstH > 16_000_000L) {
-        return ImageData(1, 1, ByteArray(4))
-    }
-    val dst = ByteArray(dstW * dstH * 4)
-    for (y in 0 until dstH) {
-        val srcY = y * srcH / dstH
-        for (x in 0 until dstW) {
-            val srcX = x * srcW / dstW
-            val si = (srcY * srcW + srcX) * 4
-            val di = (y * dstW + x) * 4
-            dst[di] = src[si]
-            dst[di + 1] = src[si + 1]
-            dst[di + 2] = src[si + 2]
-            dst[di + 3] = src[si + 3]
-        }
-    }
-    return ImageData(dstW, dstH, dst)
-}

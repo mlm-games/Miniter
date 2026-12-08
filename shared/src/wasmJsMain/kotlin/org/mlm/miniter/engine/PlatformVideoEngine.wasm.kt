@@ -162,15 +162,7 @@ actual class PlatformVideoEngine actual constructor() {
         val durationUs = info.durationMs * 1000L
         if (durationUs <= 0L) return@withContext emptyList()
 
-        RustCoreSession.extractThumbnails(localPath, count, durationUs, hardwareAcceleration).map { frame ->
-            val fw = frame.width
-            val fh = frame.height
-            if (width > 0 && height > 0 && (fw != width || fh != height)) {
-                scaleRgba(frame.pixels, fw, fh, width, height)
-            } else {
-                frame
-            }
-        }
+        RustCoreSession.extractThumbnails(localPath, count, durationUs, hardwareAcceleration, width, height)
     }
 
     actual suspend fun extractSingleThumbnail(
@@ -182,15 +174,8 @@ actual class PlatformVideoEngine actual constructor() {
     ): ThumbnailResult = withContext(Dispatchers.Default) {
         try {
             val localPath = PlatformFileSystem.stageForNativeAccess(path)
-            val frame = RustCoreSession.extractThumbnail(localPath, timestampMs * 1000L, hardwareAcceleration)
-            val fw = frame.width
-            val fh = frame.height
-            val image = if (width > 0 && height > 0 && (fw != width || fh != height)) {
-                scaleRgba(frame.pixels, fw, fh, width, height)
-            } else {
-                frame
-            }
-            ThumbnailResult.Success(image)
+            val frame = RustCoreSession.extractThumbnail(localPath, timestampMs * 1000L, hardwareAcceleration, width, height)
+            ThumbnailResult.Success(frame)
         } catch (e: Throwable) {
             println("extractSingleThumbnail failed: $e")
             ThumbnailResult.Error(e.message?.removePrefix("detail=") ?: e.toString())
@@ -255,34 +240,3 @@ actual class PlatformVideoEngine actual constructor() {
 }""")
 private external fun wasmDownloadBlob(fileName: String, mimeType: String, bytesBase64: String)
 
-private fun scaleRgba(
-    src: ByteArray,
-    srcW: Int,
-    srcH: Int,
-    dstW: Int,
-    dstH: Int,
-): ImageData {
-    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-        return ImageData.create(1, 1, byteArrayOf(0, 0, 0, 0xFF.toByte()))
-    }
-    if (src.size.toLong() != srcW.toLong() * srcH * 4) {
-        return ImageData.create(dstW, dstH, ByteArray(dstW * dstH * 4))
-    }
-    if (dstW.toLong() * dstH > 16_000_000L) {
-        return ImageData.create(1, 1, byteArrayOf(0, 0, 0, 0xFF.toByte()))
-    }
-    val dst = ByteArray(dstW * dstH * 4)
-    for (y in 0 until dstH) {
-        val srcY = y * srcH / dstH
-        for (x in 0 until dstW) {
-            val srcX = x * srcW / dstW
-            val si = (srcY * srcW + srcX) * 4
-            val di = (y * dstW + x) * 4
-            dst[di] = src[si]
-            dst[di + 1] = src[si + 1]
-            dst[di + 2] = src[si + 2]
-            dst[di + 3] = src[si + 3]
-        }
-    }
-    return ImageData.create(dstW, dstH, dst)
-}

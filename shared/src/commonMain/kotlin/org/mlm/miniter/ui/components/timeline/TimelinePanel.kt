@@ -33,6 +33,7 @@ import androidx.compose.ui.input.pointer.isMetaPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -200,6 +201,7 @@ fun TimelinePanel(
     val totalContentWidthDp = cappedTimelineWidthDp(timelineDurationMs, dpPerMs, maxTimelineWidthDp).dp
 
     val horizontalScrollState = rememberScrollState()
+    var tracksViewportHeightPx by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(playheadMs, isPlaying) {
         if (!isPlaying) return@LaunchedEffect
@@ -244,6 +246,7 @@ fun TimelinePanel(
 
         Column(
             modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .onSizeChanged { tracksViewportHeightPx = it.height }
         ) {
             tracks.forEachIndexed { trackIndex, track ->
                 TrackRow(
@@ -305,6 +308,28 @@ fun TimelinePanel(
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
             AddTrackRow(onAddTrack = onAddTrack)
+            // Empty space below the last track stays scrollable: without this
+            // filler the only horizontal-scroll surface is a track row, so a
+            // short track list leaves most of the panel as a dead zone.
+            val tracksContentHeightDp = TRACK_HEIGHT * tracks.size + ADD_TRACK_ROW_HEIGHT +
+                (tracks.size * 0.5f).dp
+            val fillerHeightDp = if (tracksViewportHeightPx > 0) {
+                (tracksViewportHeightPx / density.density - tracksContentHeightDp.value)
+                    .coerceAtLeast(0f).dp
+            } else {
+                0.dp
+            }
+            if (fillerHeightDp > 0.dp) {
+                Box(
+                    Modifier.fillMaxWidth().height(fillerHeightDp)
+                        .horizontalScroll(horizontalScrollState)
+                        .pointerInput(dpPerMs) {
+                            detectTapGestures { onClipSelected(null, ClipSelectionMode.Replace) }
+                        }
+                ) {
+                    Box(Modifier.width(totalContentWidthDp).height(fillerHeightDp))
+                }
+            }
         }
     }
 }

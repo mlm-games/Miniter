@@ -45,6 +45,17 @@ fun CompactTopBar(
     onExport: () -> Unit,
     onImport: () -> Unit,
     onImportSubtitles: () -> Unit,
+    undoLabel: String? = null,
+    redoLabel: String? = null,
+    onSaveAs: (() -> Unit)? = null,
+    onSelectAll: (() -> Unit)? = null,
+    onDeselectClip: (() -> Unit)? = null,
+    onSplitClip: (() -> Unit)? = null,
+    onDuplicateClip: (() -> Unit)? = null,
+    onDeleteClip: (() -> Unit)? = null,
+    hasSelection: Boolean = false,
+    onToggleMarkers: (() -> Unit)? = null,
+    onOpenProperties: (() -> Unit)? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -72,14 +83,14 @@ fun CompactTopBar(
                         .clip(CircleShape)
                         .combinedClickable(
                             enabled = canUndo || canRedo,
-                            onClickLabel = stringResource(Res.string.common_undo),
+                            onClickLabel = undoLabel?.let { "Undo $it" } ?: stringResource(Res.string.common_undo),
                             onLongClickLabel = "Undo history",
                             onLongClick = onToggleHistory,
                             onClick = { if (canUndo) onUndo() else onToggleHistory() },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(Res.string.common_undo), modifier = Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = undoLabel?.let { "Undo $it" } ?: stringResource(Res.string.common_undo), modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(
                     expanded = historyOpen,
@@ -92,7 +103,7 @@ fun CompactTopBar(
                 }
             }
             IconButton(onClick = onRedo, enabled = canRedo) {
-                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(Res.string.common_redo), modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = redoLabel?.let { "Redo $it" } ?: stringResource(Res.string.common_redo), modifier = Modifier.size(20.dp))
             }
 
             Box {
@@ -108,11 +119,73 @@ fun CompactTopBar(
                         leadingIcon = { Icon(Icons.Default.Save, null, Modifier.size(20.dp)) },
                         onClick = { onSave(); showMenu = false },
                     )
+                    if (onSaveAs != null) {
+                        DropdownMenuItem(
+                            text = { Text("Save as") },
+                            leadingIcon = { Icon(Icons.Default.SaveAs, null, Modifier.size(20.dp)) },
+                            onClick = { onSaveAs.invoke(); showMenu = false },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(Res.string.common_export)) },
                         leadingIcon = { Icon(Icons.Default.FileDownload, null, Modifier.size(20.dp)) },
                         onClick = { onExport(); showMenu = false },
                     )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(undoLabel?.let { "Undo $it" } ?: stringResource(Res.string.common_undo)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, null, Modifier.size(20.dp)) },
+                        enabled = canUndo,
+                        onClick = { onUndo(); showMenu = false },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(redoLabel?.let { "Redo $it" } ?: stringResource(Res.string.common_redo)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Redo, null, Modifier.size(20.dp)) },
+                        enabled = canRedo,
+                        onClick = { onRedo(); showMenu = false },
+                    )
+                    if (onSelectAll != null) {
+                        DropdownMenuItem(
+                            text = { Text("Select all") },
+                            leadingIcon = { Icon(Icons.Default.SelectAll, null, Modifier.size(20.dp)) },
+                            onClick = { onSelectAll.invoke(); showMenu = false },
+                        )
+                    }
+                    if (onDeselectClip != null) {
+                        DropdownMenuItem(
+                            text = { Text("Deselect") },
+                            leadingIcon = { Icon(Icons.Default.Close, null, Modifier.size(20.dp)) },
+                            enabled = hasSelection,
+                            onClick = { onDeselectClip.invoke(); showMenu = false },
+                        )
+                    }
+                    if (onSplitClip != null || onDuplicateClip != null || onDeleteClip != null) {
+                        HorizontalDivider()
+                        if (onSplitClip != null) {
+                            DropdownMenuItem(
+                                text = { Text("Split at playhead") },
+                                leadingIcon = { Icon(Icons.Default.ContentCut, null, Modifier.size(20.dp)) },
+                                enabled = hasSelection,
+                                onClick = { onSplitClip.invoke(); showMenu = false },
+                            )
+                        }
+                        if (onDuplicateClip != null) {
+                            DropdownMenuItem(
+                                text = { Text("Duplicate") },
+                                leadingIcon = { Icon(Icons.Default.ControlPointDuplicate, null, Modifier.size(20.dp)) },
+                                enabled = hasSelection,
+                                onClick = { onDuplicateClip.invoke(); showMenu = false },
+                            )
+                        }
+                        if (onDeleteClip != null) {
+                            DropdownMenuItem(
+                                text = { Text("Delete") },
+                                leadingIcon = { Icon(Icons.Default.Delete, null, Modifier.size(20.dp)) },
+                                enabled = hasSelection,
+                                onClick = { onDeleteClip.invoke(); showMenu = false },
+                            )
+                        }
+                    }
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text("Import to Existing Track") },
@@ -124,6 +197,24 @@ fun CompactTopBar(
                         leadingIcon = { Icon(Icons.Default.Subtitles, null, Modifier.size(20.dp)) },
                         onClick = { onImportSubtitles(); showMenu = false },
                     )
+                    if (onToggleMarkers != null || onOpenProperties != null) {
+                        HorizontalDivider()
+                        if (onToggleMarkers != null) {
+                            DropdownMenuItem(
+                                text = { Text("Markers panel") },
+                                leadingIcon = { Icon(Icons.Default.Bookmarks, null, Modifier.size(20.dp)) },
+                                onClick = { onToggleMarkers.invoke(); showMenu = false },
+                            )
+                        }
+                        if (onOpenProperties != null) {
+                            DropdownMenuItem(
+                                text = { Text("Properties") },
+                                leadingIcon = { Icon(Icons.Default.Settings, null, Modifier.size(20.dp)) },
+                                enabled = hasSelection,
+                                onClick = { onOpenProperties.invoke(); showMenu = false },
+                            )
+                        }
+                    }
                 }
             }
         },

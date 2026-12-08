@@ -215,7 +215,16 @@ class CompositePreviewQueue(
         check(!closed && worker.isActive)
         require(request.size.area <= maxPreviewPixels)
 
-        if (latest.value?.identity != request.identity) {
+        // Only a scene or size change invalidates the shown frame. Epoch and
+        // playing flips (play/pause included) keep the last frame on screen
+        // until its replacement publishes: clearing here flashed to the
+        // surface/black on every play, pause and subtitle cue, and the
+        // route underneath drew its text at a different scale, so overlays
+        // visibly changed size across the flip.
+        val shown = _frame.value
+        if (shown == null || shown.identity.scene != request.identity.scene ||
+            shown.identity.size != request.identity.size
+        ) {
             _frame.value = null
             _error.value = null
         }

@@ -146,8 +146,8 @@ actual class RustCoreSession private constructor(
         actual fun applyMasks(rgba: ByteArray, width: Int, height: Int, masksJson: String): ByteArray =
             nativeApplyMasks(rgba, width.toUInt(), height.toUInt(), masksJson)
 
-        actual suspend fun extractThumbnail(path: String, timestampUs: Long, hardwareAcceleration: Boolean): ImageData {
-            val frame = nativeExtractThumbnail(path, timestampUs, hardwareAcceleration)
+        actual suspend fun extractThumbnail(path: String, timestampUs: Long, hardwareAcceleration: Boolean, width: Int, height: Int): ImageData {
+            val frame = nativeExtractThumbnail(path, timestampUs, hardwareAcceleration, width.toUInt(), height.toUInt())
             return ImageData.create(
                 width = frame.width.toInt(),
                 height = frame.height.toInt(),
@@ -155,8 +155,8 @@ actual class RustCoreSession private constructor(
             )
         }
 
-        actual suspend fun extractThumbnails(path: String, count: Int, durationUs: Long, hardwareAcceleration: Boolean): List<ImageData> {
-            return nativeExtractThumbnails(path, count.toUInt(), durationUs, hardwareAcceleration).map { frame ->
+        actual suspend fun extractThumbnails(path: String, count: Int, durationUs: Long, hardwareAcceleration: Boolean, width: Int, height: Int): List<ImageData> {
+            return nativeExtractThumbnails(path, count.toUInt(), durationUs, hardwareAcceleration, width.toUInt(), height.toUInt()).map { frame ->
                 ImageData.create(
                     width = frame.width.toInt(),
                     height = frame.height.toInt(),

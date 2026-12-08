@@ -180,6 +180,7 @@ data class ProjectUiState(
     val undoLabel: String? = null,
     val redoLabel: String? = null,
     val snapIndicatorMs: Long? = null,
+    val snapEnabled: Boolean = true,
     val lastValidationJson: String? = null,
 )
 
@@ -247,12 +248,14 @@ class ProjectViewModel(
     private val saveMutex = Mutex()
     private val waveformJson = Json { ignoreUnknownKeys = true }
     private var thumbnailJob: Job? = null
+    private var proxyJob: Job? = null
     private var thumbnailRequestId: Long = 0L
     private var thumbnailRequestPath: String? = null
     private val projectLifecycleMutex = Mutex()
 
     private fun cancelInFlightMediaWork() {
         thumbnailJob?.cancel()
+        proxyJob?.cancel()
         thumbnailRequestId += 1
         thumbnailRequestPath = null
         // Nothing will clear the flag now that the job is cancelled, and the
@@ -1600,33 +1603,35 @@ class ProjectViewModel(
 
     private fun loadThumbnails(videoPath: String) {
         thumbnailJob?.cancel()
+        proxyJob?.cancel()
         thumbnailRequestId += 1
         val requestId = thumbnailRequestId
         thumbnailRequestPath = videoPath
+        // The proxy build (a full decode+encode) runs in the background: the
+        // filmstrip extracts from the original right away via keyframe seeks
+        // instead of waiting seconds for the proxy to finish first.
+        proxyJob = viewModelScope.launch {
+            val proxy = try {
+                ScrubProxy.ensure(videoPath, hardwareAccelerationEnabled)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (requestId != thumbnailRequestId) return@launch
+            if (proxy?.ready == true) {
+                Napier.i(
+                    "Scrub proxy ready for ${videoPath.substringAfterLast("/")}: " +
+                        "${proxy.bytes} bytes" +
+                        (if (proxy.width > 0) " at ${proxy.width}x${proxy.height}" else " (cached)")
+                )
+            }
+        }
         thumbnailJob = viewModelScope.launch {
-            // Clear the previous project's strip straight away: a proxy build
-            // can take seconds, and stale frames would otherwise render as if
-            // they belonged to this project.
+            // Clear the previous project's strip straight away so stale frames
+            // do not render as if they belonged to this project.
             _state.update { it.copy(isLoadingThumbnails = true, thumbnails = emptyList()) }
             try {
-                // A proxy that fails to build is not fatal: the original still decodes.
-                // Cancellation must propagate, so it is not folded into the
-                // same catch.
-                val proxy = try {
-                    ScrubProxy.ensure(videoPath, hardwareAccelerationEnabled)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (requestId != thumbnailRequestId) return@launch
-                if (proxy?.ready == true) {
-                    Napier.i(
-                        "Scrub proxy ready for ${videoPath.substringAfterLast("/")}: " +
-                            "${proxy.bytes} bytes" +
-                            (if (proxy.width > 0) " at ${proxy.width}x${proxy.height}" else " (cached)")
-                    )
-                }
                 val thumbs = engine.extractThumbnails(videoPath, 12, 160, 90, hardwareAccelerationEnabled)
                 if (requestId != thumbnailRequestId) return@launch
                 if (thumbnailRequestPath != videoPath) return@launch
@@ -4226,7 +4231,15 @@ class ProjectViewModel(
         _state.update { it.copy(zoomLevel = zoom.coerceIn(0.1f, 4f)) }
     }
 
+    fun toggleSnap() {
+        _state.update { it.copy(snapEnabled = !it.snapEnabled, snapIndicatorMs = null) }
+    }
+
     fun snapPosition(ms: Long, excludeClipIds: Set<String> = emptySet()): Long {
+        if (!_state.value.snapEnabled) {
+            _state.update { it.copy(snapIndicatorMs = null) }
+            return ms
+        }
         val nearest = computeSnapPosition(ms, excludeClipIds)
         _state.update { it.copy(snapIndicatorMs = if (nearest != ms) nearest else null) }
         return nearest
@@ -4237,6 +4250,7 @@ class ProjectViewModel(
         excludeClipIds: Set<String> = emptySet(),
         includePlayhead: Boolean = true,
     ): Long {
+        if (!_state.value.snapEnabled) return ms
         val snapThresholdMs = (SNAP_THRESHOLD_BASE / _state.value.zoomLevel).toLong().coerceAtLeast(50)
         val snapshot = rustStore.snapshot.value ?: return ms
         val playhead = _state.value.playheadMs
