@@ -86,6 +86,31 @@ pub fn extract_thumbnail_sized(
         })
 }
 
+/// Decode forward until a frame at or after `target_us` (or EOS, yielding
+/// the last frame seen). A seek can land the decoder mid-GOP, where software
+/// decoders error on reference-less P-slices; callers catch that and retry
+/// from a fresh sequential session.
+fn decode_to_target(
+    session: &mut VideoDecodeSession,
+    target_us: i64,
+) -> Result<Option<RgbaFrame>, DecodeError> {
+    let mut last_frame: Option<RgbaFrame> = None;
+    loop {
+        match session.next_frame()? {
+            Some(frame) => {
+                if frame.pts_us >= target_us {
+                    return Ok(Some(frame));
+                }
+                last_frame = Some(frame);
+            }
+            None if session.is_eos() => return Ok(last_frame),
+            None => {
+                // Decoder not ready yet; retry.
+            }
+        }
+    }
+}
+
 fn extract_thumbnail_inner(
     path: &Path,
     target_us: i64,
@@ -94,26 +119,16 @@ fn extract_thumbnail_inner(
     max_height: u32,
 ) -> Result<RgbaFrame, DecodeError> {
     let mut session = open_near(path, target_us, hardware_acceleration)?;
-    let mut last_frame: Option<RgbaFrame> = None;
-
-    loop {
-        match session.next_frame()? {
-            Some(frame) => {
-                if frame.pts_us >= target_us {
-                    return Ok(downscale_to_fit(&frame, max_width, max_height));
-                }
-                last_frame = Some(frame);
-            }
-            None if session.is_eos() => {
-                return last_frame
-                    .map(|f| downscale_to_fit(&f, max_width, max_height))
-                    .ok_or(DecodeError::NoVideoStream);
-            }
-            None => {
-                // Decoder not ready yet; retry.
-            }
+    let frame = match decode_to_target(&mut session, target_us) {
+        Ok(frame) => frame,
+        Err(_) => {
+            let mut fresh = VideoDecodeSession::open(path, hardware_acceleration)?;
+            decode_to_target(&mut fresh, target_us)?
         }
-    }
+    };
+    frame
+        .map(|f| downscale_to_fit(&f, max_width, max_height))
+        .ok_or(DecodeError::NoVideoStream)
 }
 
 pub fn clear_session_cache() {}
@@ -213,29 +228,30 @@ fn extract_thumbnails_inner(
             last_pts = None;
         }
 
-        loop {
-            match session.next_frame()? {
-                Some(frame) => {
-                    last_pts = Some(frame.pts_us);
-                    if frame.pts_us >= target {
-                        results.push(downscale_to_fit(&frame, max_width, max_height));
-                        last_frame = Some(frame);
-                        break;
+        let frame = match decode_to_target(&mut session, target) {
+            Ok(frame) => frame,
+            Err(_) => {
+                // Seek landed mid-GOP and the decoder rejected it: restart
+                // from a fresh sequential session for this target.
+                session = VideoDecodeSession::open(path, hardware_acceleration)?;
+                last_pts = None;
+                decode_to_target(&mut session, target)?
+            }
+        };
+        match frame {
+            Some(frame) => {
+                last_pts = Some(frame.pts_us);
+                results.push(downscale_to_fit(&frame, max_width, max_height));
+                last_frame = Some(frame);
+            }
+            None => {
+                if let Some(ref f) = last_frame {
+                    let thumb = downscale_to_fit(f, max_width, max_height);
+                    while results.len() < count {
+                        results.push(thumb.clone());
                     }
-                    last_frame = Some(frame);
                 }
-                None if session.is_eos() => {
-                    if let Some(ref f) = last_frame {
-                        let thumb = downscale_to_fit(f, max_width, max_height);
-                        while results.len() < count {
-                            results.push(thumb.clone());
-                        }
-                    }
-                    return Ok(results);
-                }
-                None => {
-                    // Decoder not ready yet; retry.
-                }
+                return Ok(results);
             }
         }
         if session.is_eos() && results.len() < count {
