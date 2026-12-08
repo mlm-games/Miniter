@@ -2399,9 +2399,9 @@ dependencies = [
 
 [[package]]
 name = "muxfin"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdbbb22e87d6d6b277dc252ca3ea3419df73d35e9641e1d5e9eea01295046df4"
+checksum = "e5208b9d1950c2d106bebd1c150254d5d95d4eb700e8d114ea7ff31816b23dd7"
 dependencies = [
  "bytes",
  "mkv-element",
