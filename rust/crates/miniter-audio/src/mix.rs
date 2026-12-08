@@ -859,6 +859,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn realtime_mixer_decodes_from_source_map() {
+        let dir = std::env::temp_dir().join("miniter-source-map-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        write_tone(&path, 440.0, 1);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut map = HashMap::new();
+        map.insert("tone.wav".to_string(), bytes);
+        let project = project_with(vec![audio_clip("tone.wav", 0, 1_000_000)]);
+        let mixer = RealtimeMixer::new_with_source_map(
+            &project,
+            MixConfig { sample_rate: 48_000, channels: 1 },
+            Some(&map),
+        )
+        .unwrap();
+        let window = mixer.render_window(0, 4_800);
+        assert_eq!(window.len(), 4_800);
+        let peak = window.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.1, "source-map tone rendered, peak {peak}");
+        let tail = mixer.render_window(48_000, 100);
+        assert!(tail.iter().all(|s| *s == 0.0), "past the clip is silence");
+    }
+
     fn project_with(clips: Vec<Clip>) -> Project {
         let mut project = Project::new("test");
         let mut track = Track::new(TrackKind::Audio, "A1");
