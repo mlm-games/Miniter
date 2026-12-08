@@ -183,7 +183,9 @@ private fun collectVisibleMedia(
             val clipStartUs = clip.timelineStartUs
             val clipEndUs = clipStartUs + clip.timelineDurationUs
 
-            if (playheadUs < clipStartUs || playheadUs >= clipEndUs) return@forEach
+            // Inclusive at the exact end: the playhead resting on a clip's
+            // end should still show its last frame, not the empty placeholder.
+            if (playheadUs < clipStartUs || playheadUs > clipEndUs) return@forEach
 
             when (val kind = clip.kind) {
                 is RustVideoClipKind -> {
@@ -635,7 +637,50 @@ fun EditorVideoPreview(
         if (primaryVideo == null) {
             playerState.pause()
             val audioC = audioClip
-            if (audioC == null || !canPlayAudio || !audioPlayerReady || audioFileDurationMs <= 0L) {
+            if (audioC == null) {
+                // No video or audio clip under the playhead (gap between
+                // clips, or a text-only tail past the last video): advance
+                // by wall clock until a clip takes over (effect keys
+                // relaunch this when primaryVideo/audioClip change) or the
+                // timeline ends. Bouncing here strands Play forever at
+                // clip boundaries.
+                val timelineEndMs = snapshot?.timeline?.tracks
+                    ?.flatMap { it.clips }
+                    ?.maxOfOrNull { it.timelineStartUs + it.timelineDurationUs }
+                    ?.div(1000L) ?: playheadMs
+                if (playheadMs >= timelineEndMs) {
+                    onPlayingChange(false)
+                    audioPlayerState.pause()
+                    return@LaunchedEffect
+                }
+                var anchorMs = playheadMs
+                var anchorMark = TimeSource.Monotonic.markNow()
+                var lastEmittedGapMs = playheadMs
+                var gapTicks = 0
+                while (isActive) {
+                    delay(33)
+                    gapTicks++
+                    var expectedGapMs = anchorMs + anchorMark.elapsedNow().inWholeMilliseconds
+                    val externalGapMs = currentPlayheadMs
+                    if (gapTicks > 5 && externalGapMs != lastEmittedGapMs &&
+                        kotlin.math.abs(externalGapMs - expectedGapMs) > 250L
+                    ) {
+                        anchorMs = externalGapMs
+                        anchorMark = TimeSource.Monotonic.markNow()
+                        expectedGapMs = externalGapMs
+                    }
+                    if (expectedGapMs >= timelineEndMs) {
+                        playbackEmit(timelineEndMs)
+                        onPlayingChange(false)
+                        audioPlayerState.pause()
+                        break
+                    }
+                    lastEmittedGapMs = expectedGapMs
+                    playbackEmit(expectedGapMs)
+                }
+                return@LaunchedEffect
+            }
+            if (!canPlayAudio || !audioPlayerReady || audioFileDurationMs <= 0L) {
                 onPlayingChange(false)
                 playerState.pause()
                 audioPlayerState.pause()
