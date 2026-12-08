@@ -810,26 +810,6 @@ fun EditorVideoPreview(
                 }
             }
 
-            // Drift correction for the separate audio player: it starts
-            // after the video player (seek, then play) and the two clocks
-            // wander independently, so periodically reseek audio onto the
-            // video-clock position. Snapshort drives both from one master
-            // clock; this is the two-player equivalent.
-            if (audioSourcePath != null && canPlayAudio && audioStartMs != null &&
-                audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L &&
-                !audioPlayerState.isLoading && newPlayhead in audioStartMs until audioEndMs
-            ) {
-                val expectedSourceMs = audioSourceStartMs +
-                    ((newPlayhead - audioStartMs) * audioSpeed).toLong()
-                val audioPosMs = (audioPlayerState.currentTime * 1000.0).toLong()
-                if (kotlin.math.abs(audioPosMs - expectedSourceMs) > 120L) {
-                    val target = (expectedSourceMs.toFloat() / audioFileDurationMs * 999f)
-                        .coerceIn(0f, 999f)
-                    audioPlayerState.sliderPos = target
-                    audioPlayerState.seekTo(target)
-                }
-            }
-
             if (newPlayhead >= clipEndMs) {
                 playbackEmit(clipEndMs)
                 onPlayingChange(false)
