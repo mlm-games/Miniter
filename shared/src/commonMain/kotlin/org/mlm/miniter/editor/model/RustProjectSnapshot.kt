@@ -80,6 +80,7 @@ data class RustTrackSnapshot(
     val muted: Boolean = false,
     val solo: Boolean = false,
     val locked: Boolean = false,
+    val gain: Float = 1f,
     val clips: List<RustClipSnapshot> = emptyList(),
 )
 

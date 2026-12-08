@@ -41,6 +41,10 @@ impl TrackKind {
     }
 }
 
+fn default_track_gain() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
@@ -50,6 +54,10 @@ pub struct Track {
     #[serde(default)]
     pub solo: bool,
     pub locked: bool,
+    /// Per-track mix gain applied on top of each clip's own volume
+    /// (1.0 = unity). Audio tracks only in practice.
+    #[serde(default = "default_track_gain")]
+    pub gain: f32,
     pub clips: Vec<Clip>,
 }
 
@@ -62,6 +70,7 @@ impl Track {
             muted: false,
             solo: false,
             locked: false,
+            gain: 1.0,
             clips: Vec::new(),
         }
     }

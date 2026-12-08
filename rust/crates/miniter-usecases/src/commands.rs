@@ -50,6 +50,10 @@ pub enum EditCommand {
         track_id: TrackId,
         locked: bool,
     },
+    SetTrackGain {
+        track_id: TrackId,
+        gain: f32,
+    },
     AddClip {
         track_id: TrackId,
         clip: Clip,

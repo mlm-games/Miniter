@@ -139,6 +139,20 @@ pub fn apply(state: &mut EditorState, cmd: EditCommand) -> Result<EditCommand, A
             })
         }
 
+        EditCommand::SetTrackGain { track_id, gain } => {
+            let track = state
+                .project
+                .timeline
+                .track_mut(track_id)
+                .ok_or(ApplyError::TrackNotFound(track_id))?;
+            let was = track.gain;
+            track.gain = gain.clamp(0.0, 2.0);
+            Ok(EditCommand::SetTrackGain {
+                track_id,
+                gain: was,
+            })
+        }
+
         EditCommand::AddClip { track_id, mut clip } => {
             clip.normalize_source_bounds_in_place();
             ensure_positive_duration(clip.timeline_duration)?;

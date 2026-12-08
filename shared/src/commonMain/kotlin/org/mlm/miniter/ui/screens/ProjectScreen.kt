@@ -49,6 +49,7 @@ import org.mlm.miniter.ui.components.timeline.ClipSelectionMode
 import org.mlm.miniter.ui.components.timeline.MarkersPanel
 import org.mlm.miniter.ui.components.timeline.TimelinePanel
 import org.mlm.miniter.ui.components.toolbar.ActionBar
+import org.mlm.miniter.ui.components.toolbar.AudioMixerSheet
 import org.mlm.miniter.ui.components.toolbar.CompactTopBar
 import org.mlm.miniter.ui.components.toolbar.ImportProgressBanner
 import org.mlm.miniter.ui.components.toolbar.PlaybackControls
@@ -91,6 +92,8 @@ fun ProjectScreen(
     var showExitConfirm by remember { mutableStateOf(false) }
     var showSaveAs by remember { mutableStateOf(false) }
     var showPropertiesSheet by remember { mutableStateOf(false) }
+    var showMixerSheet by remember { mutableStateOf(false) }
+    val mixerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var autoKeyframeEnabled by remember { mutableStateOf(false) }
     var markersPanelOpen by remember { mutableStateOf(false) }
     var markerLabelFocused by remember { mutableStateOf(false) }
@@ -205,6 +208,7 @@ fun ProjectScreen(
             hasSelection = selectedClipId != null,
             onToggleMarkers = { markersPanelOpen = !markersPanelOpen },
             onOpenProperties = { showPropertiesSheet = true },
+            onOpenMixer = { showMixerSheet = true },
         )
 
         when {
@@ -368,6 +372,7 @@ fun ProjectScreen(
             onToggleMarkersPanel = { markersPanelOpen = !markersPanelOpen },
             snapEnabled = uiState.snapEnabled,
             onToggleSnap = { vm.toggleSnap() },
+            onOpenMixer = { showMixerSheet = true },
         )
 
         HorizontalDivider(thickness = 0.5.dp)
@@ -512,6 +517,20 @@ fun ProjectScreen(
                 onSetMaskEnabled = vm::setMaskEnabled,
             )
 
+    }
+
+    if (showMixerSheet) {
+        AudioMixerSheet(
+            sheetState = mixerSheetState,
+            tracks = snapshot?.timeline?.tracks.orEmpty(),
+            onDismiss = {
+                scope.launch { mixerSheetState.hide() }
+                showMixerSheet = false
+            },
+            onGainChange = { trackId, gain -> vm.setTrackGain(trackId, gain) },
+            onToggleMute = { trackId -> vm.toggleTrackMute(trackId) },
+            onToggleSolo = { trackId -> vm.toggleTrackSolo(trackId) },
+        )
     }
 
     if (showSaveAs) {

@@ -42,6 +42,7 @@ fun ActionBar(
     onToggleMarkersPanel: () -> Unit = {},
     snapEnabled: Boolean = true,
     onToggleSnap: () -> Unit = {},
+    onOpenMixer: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -175,6 +176,11 @@ fun ActionBar(
                 label = "Snap",
                 onClick = onToggleSnap,
                 highlighted = snapEnabled,
+            )
+            ActionChip(
+                icon = Icons.Default.GraphicEq,
+                label = "Mixer",
+                onClick = onOpenMixer,
             )
         }
     }

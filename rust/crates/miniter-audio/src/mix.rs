@@ -345,7 +345,7 @@ fn collect_scheduled_audio(project: &Project, config: MixConfig) -> Vec<Schedule
                 source_end_frame,
                 speed: clip.speed,
                 speed_keyframes: clip.keyframes.clone(),
-                gain: clip.volume,
+                gain: clip.volume * track.gain,
                 source_channel: audio_filters
                     .iter()
                     .filter_map(|f| match f {

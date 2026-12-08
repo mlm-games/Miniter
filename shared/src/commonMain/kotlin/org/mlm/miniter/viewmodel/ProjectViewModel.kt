@@ -4176,6 +4176,10 @@ class ProjectViewModel(
         )
     }
 
+    fun setTrackGain(trackId: String, gain: Float) {
+        dispatchAndSync(rustStore.commands.setTrackGain(trackId, gain.coerceIn(0f, 2f)))
+    }
+
     fun toggleTrackMute(trackId: String) {
         val muted = rustStore.snapshot.value?.timeline?.tracks?.firstOrNull { it.id == trackId }?.muted ?: return
         dispatchAndSync(rustStore.commands.setTrackMuted(trackId, !muted))

@@ -56,6 +56,7 @@ fun CompactTopBar(
     hasSelection: Boolean = false,
     onToggleMarkers: (() -> Unit)? = null,
     onOpenProperties: (() -> Unit)? = null,
+    onOpenMixer: (() -> Unit)? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -197,8 +198,15 @@ fun CompactTopBar(
                         leadingIcon = { Icon(Icons.Default.Subtitles, null, Modifier.size(20.dp)) },
                         onClick = { onImportSubtitles(); showMenu = false },
                     )
-                    if (onToggleMarkers != null || onOpenProperties != null) {
+                    if (onToggleMarkers != null || onOpenProperties != null || onOpenMixer != null) {
                         HorizontalDivider()
+                        if (onOpenMixer != null) {
+                            DropdownMenuItem(
+                                text = { Text("Audio mixer") },
+                                leadingIcon = { Icon(Icons.Default.GraphicEq, null, Modifier.size(20.dp)) },
+                                onClick = { onOpenMixer.invoke(); showMenu = false },
+                            )
+                        }
                         if (onToggleMarkers != null) {
                             DropdownMenuItem(
                                 text = { Text("Markers panel") },

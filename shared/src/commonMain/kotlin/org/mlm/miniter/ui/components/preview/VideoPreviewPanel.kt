@@ -393,18 +393,20 @@ fun EditorVideoPreview(
     var primaryVideoUri by remember(primaryVideoPath) { mutableStateOf<String?>(null) }
     val canPlayPrimary = !primaryVideoUri.isNullOrBlank()
     val primarySpeed = primaryVideo?.speed ?: 1f
+    val primaryTrackGain = snapshot?.timeline?.tracks
+        ?.firstOrNull { t -> t.clips.any { it.id == primaryVideo?.id } }?.gain ?: 1f
     val primaryVolume = if (primaryVideo?.muted == true) 0f
-        else primaryVideo?.volume ?: defaultOf(KeyframeParams.VOLUME)
+        else (primaryVideo?.volume ?: defaultOf(KeyframeParams.VOLUME)) * primaryTrackGain
 
     val audioMedia = remember(snapshot, playheadMs) {
         val playheadUs = playheadMs * 1000L
         snapshot?.timeline?.tracks
             ?.filter { it.kind == RustTrackKind.Audio && !it.muted }
-            ?.flatMap { it.clips }
-            ?.mapNotNull { clip ->
+            ?.flatMap { track -> track.clips.map { it to track.gain } }
+            ?.mapNotNull { (clip, trackGain) ->
                 if (clip.muted || clip.volume <= 0f) return@mapNotNull null
                 val audio = clip.kind as? RustAudioClipKind ?: return@mapNotNull null
-                Triple(clip.id, audio.sourcePath, clip.volume)
+                Triple(clip.id, audio.sourcePath, clip.volume * trackGain)
             }
             ?.find { (id, _, _) ->
                 val track = snapshot.timeline.tracks.find { t -> t.clips.any { it.id == id } }

@@ -70,6 +70,12 @@ class RustCommandJson(
             put("solo", JsonPrimitive(solo))
         }
 
+    fun setTrackGain(trackId: String, gain: Float): String =
+        wrap("SetTrackGain") {
+            put("track_id", uuid(trackId))
+            put("gain", JsonPrimitive(gain))
+        }
+
     fun setTrackLocked(trackId: String, locked: Boolean): String =
         wrap("SetTrackLocked") {
             put("track_id", uuid(trackId))
