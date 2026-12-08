@@ -2899,6 +2899,40 @@ mod tests {
     }
 
     #[test]
+    fn curved_overlay_draws_glyphs() {
+        use miniter_domain::text_overlay::{TextOverlay, TextStyle};
+        let overlay = TextOverlay {
+            text: "Text".into(),
+            style: TextStyle {
+                font_size: 75.6,
+                background_color: Some("#000000".into()),
+                curve_radius: 16.0,
+                bold: true,
+                italic: true,
+                shadow: true,
+                outline_color: Some("#000000".into()),
+                outline_width: 2.0,
+                ..Default::default()
+            },
+        };
+        let canvas = super::render_text_overlay_with_files(
+            &overlay,
+            2160,
+            972,
+            None,
+            &std::collections::HashMap::new(),
+        );
+        // White glyph pixels over the black plate must exist.
+        let mut bright = 0usize;
+        for px in canvas.chunks_exact(4) {
+            if px[0] > 150 && px[1] > 150 && px[2] > 150 && px[3] > 150 {
+                bright += 1;
+            }
+        }
+        assert!(bright > 100, "curved glyphs missing, bright={bright}");
+    }
+
+    #[test]
     fn timebase_conversion_matches_fps() {
         assert_eq!(pts_us_to_timebase(1_000_000, 30, 1), 30);
         assert_eq!(
