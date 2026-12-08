@@ -23,6 +23,28 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.5" date="2026-12-08" type="stable">
+      <description>
+        <ul>
+          <li>preview: split twins share one player clock</li>
+          <li>preview: audio clock masters playback</li>
+          <li>Revert "preview: correct audio drift to video clock"</li>
+          <li>preview: correct audio drift to video clock</li>
+          <li>preview: re-assert play during playback</li>
+          <li>preview: follow player clock, defer decode in playback</li>
+          <li>ui: material icons only, no unicode symbols</li>
+          <li>preview: keep play intent, defer background decode</li>
+          <li>audio: per-track gain and mixer</li>
+          <li>thumbnails: fall back to sequential decode</li>
+          <li>preview: reliable text tap target</li>
+          <li>preview: don't snap playback emissions</li>
+          <li>wasm: sized thumbnail extern signatures</li>
+          <li>wasm: resolve preview text scale without native export</li>
+          <li>preview: stable seek, text scale, import fix</li>
+          <li>decode: keyframe seek and sized thumbnails</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.4" date="2026-12-07" type="stable">
       <description>
         <ul>

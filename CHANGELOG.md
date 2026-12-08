@@ -1,3 +1,23 @@
+## v0.10.5
+
+- preview: split twins share one player clock
+- preview: audio clock masters playback
+- Revert "preview: correct audio drift to video clock"
+- preview: correct audio drift to video clock
+- preview: re-assert play during playback
+- preview: follow player clock, defer decode in playback
+- ui: material icons only, no unicode symbols
+- preview: keep play intent, defer background decode
+- audio: per-track gain and mixer
+- thumbnails: fall back to sequential decode
+- preview: reliable text tap target
+- preview: don't snap playback emissions
+- wasm: sized thumbnail extern signatures
+- wasm: resolve preview text scale without native export
+- preview: stable seek, text scale, import fix
+- decode: keyframe seek and sized thumbnails
+
+
 ## v0.10.4
 
 - preview: wait for player duration before seeking
