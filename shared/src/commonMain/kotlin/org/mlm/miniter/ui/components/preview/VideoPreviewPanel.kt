@@ -694,15 +694,20 @@ fun EditorVideoPreview(
             return@LaunchedEffect
         }
 
-        if (!canPlayPrimary || !playerReady) {
+        if (!canPlayPrimary) {
             onPlayingChange(false)
             playerState.pause()
             audioPlayerState.pause()
             return@LaunchedEffect
         }
 
-        if (fullFileDurationMs <= 0L) {
-            onPlayingChange(false)
+        // Not ready yet (duration probe still running at open): return
+        // without cancelling playback intent. playerReady and
+        // fullFileDurationMs are effect keys, so this relaunches and starts
+        // playing as soon as the player reports its duration instead of
+        // silently dropping an early play tap.
+        if (!playerReady || fullFileDurationMs <= 0L) {
+            playerState.pause()
             audioPlayerState.pause()
             return@LaunchedEffect
         }

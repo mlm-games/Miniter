@@ -330,6 +330,12 @@ class ProjectViewModel(
         val generation = timelineThumbnailGeneration
         viewModelScope.launch {
             try {
+                // Thumbnail decodes during playback compete with the player
+                // for CPU and cause visible stutter; they keep perfectly
+                // well queued (in-flight set already dedupes them).
+                while (_state.value.isPlaying) {
+                    delay(250)
+                }
                 val result = timelineThumbnailMutex.withLock {
                     engine.extractSingleThumbnail(
                         path = key.sourcePath,
@@ -1616,6 +1622,13 @@ class ProjectViewModel(
         // filmstrip extracts from the original right away via keyframe seeks
         // instead of waiting seconds for the proxy to finish first.
         proxyJob = viewModelScope.launch {
+            // A proxy build is a full decode+encode: starting it at open
+            // saturates every core exactly when first playback happens.
+            // Let the first frame land and wait out playback before building.
+            delay(1500)
+            while (_state.value.isPlaying) {
+                delay(250)
+            }
             val proxy = try {
                 ScrubProxy.ensure(videoPath, hardwareAccelerationEnabled)
             } catch (e: CancellationException) {
