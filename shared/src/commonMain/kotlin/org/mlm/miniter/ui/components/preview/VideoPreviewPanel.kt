@@ -1224,17 +1224,10 @@ fun EditorVideoPreview(
                                     )
                                     IntOffset(anchor.x.toInt(), anchor.y.toInt())
                                 }
-                                .pointerInput(textOverlay.id, isPlaying) {
-                                    if (isPlaying) return@pointerInput
-                                    // Tap or long-press selects the clip (and the
-                                    // caller opens its properties), so editing a
-                                    // title does not start with hunting for the
-                                    // Properties button.
-                                    detectTapGestures(
-                                        onTap = { onTextClipSelected?.invoke(textOverlay.id) },
-                                        onLongPress = { onTextClipSelected?.invoke(textOverlay.id) },
-                                    )
-                                }
+                                // Pad widens the hit area beyond the glyphs: at
+                                // default font sizes the text box alone is a few
+                                // pixels and taps land on the preview pan instead.
+                                .padding(12.dp)
                                 .pointerInput(textOverlay.id, isPlaying, contentArea) {
                                     if (isPlaying) return@pointerInput
                                     awaitEachGesture {
@@ -1243,6 +1236,7 @@ fun EditorVideoPreview(
                                         val startSize = latestTextSize
                                         overlayDragActive = true
                                         onTextDragStart?.invoke()
+                                        var moved = false
                                         // Accumulate from the gesture start: the style
                                         // snapshot updates live under the finger, so
                                         // reading it back mid-gesture would compound.
@@ -1254,6 +1248,7 @@ fun EditorVideoPreview(
                                             val zoom = event.calculateZoom()
                                             val pan = event.calculatePan()
                                             if (zoom == 1f && pan == Offset.Zero) continue
+                                            moved = true
                                             event.changes.forEach { it.consume() }
                                             // Both the offset above and this delta live in the
                                             // same (possibly view-zoomed) space, so the ratio
@@ -1272,6 +1267,11 @@ fun EditorVideoPreview(
                                         } while (event.changes.any { it.pressed })
                                         overlayDragActive = false
                                         onTextDragEnd?.invoke()
+                                        // Release without moving = tap/long-press:
+                                        // select the clip (the caller opens its
+                                        // properties), so editing a title does not
+                                        // start with hunting for the button.
+                                        if (!moved) onTextClipSelected?.invoke(textOverlay.id)
                                     }
                                 },
                         )
@@ -1288,6 +1288,7 @@ fun EditorVideoPreview(
                             session = previewSession,
                             interactionOnly = wordsDrawnByComposite,
                             modifier = Modifier
+                                .padding(12.dp)
                                 .pointerInput(subtitle.id, isPlaying) {
                                     if (isPlaying) return@pointerInput
                                     detectTapGestures(
