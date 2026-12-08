@@ -331,6 +331,13 @@ fn resolve_render_settings(project: &Project) -> RenderSettings {
     RenderSettings { width, height, fps }
 }
 
+/// The height text overlay font sizes are authored against: the project's
+/// resolved export height. Preview renders scale font sizes by
+/// target_height / this value.
+pub fn resolved_export_height(project: &Project) -> u32 {
+    resolve_render_settings(project).height
+}
+
 /// Determine the color matrix for export encoding from the first video clip's
 /// decoded frame. Falls back to BT.709 (previous behavior) when unavailable.
 fn sniff_source_matrix(project: &Project) -> MatrixCoeffs {
@@ -694,9 +701,20 @@ impl ExportDecodeCache {
         ))? {
             ExportSession::Image(entry) => Ok(entry.frame.clone()),
             ExportSession::Video(entry) => {
-                if target_us < entry.last_pts {
-                    entry.session.reset()?;
-                    entry.last_pts = 0;
+                // Backward jumps and large forward jumps seek to the keyframe
+                // at or before the target instead of decoding from the file
+                // start; the loop below then decodes forward at most one GOP.
+                // last_pts is set to the target (not the landed frame's pts)
+                // so an overshooting seek does not read as a backward jump
+                // on the next call.
+                const SEEK_FORWARD_THRESHOLD_US: i64 = 1_500_000;
+                if target_us < entry.last_pts
+                    || target_us - entry.last_pts > SEEK_FORWARD_THRESHOLD_US
+                {
+                    if entry.session.seek_to_time_us(target_us).is_err() {
+                        entry.session.reset()?;
+                    }
+                    entry.last_pts = target_us;
                     entry.last_frame = None;
                     entry.pending_frame = None;
                 }
@@ -2155,7 +2173,24 @@ pub fn render_single_frame_cached(
     height: u32,
     decode_cache: &mut ExportDecodeCache,
 ) -> Result<Vec<u8>, ExportError> {
-    let plan = plan_frame(timeline, timestamp, width, height, SubtitleMode::Soft);
+    render_single_frame_cached_scaled(timeline, timestamp, width, height, decode_cache, 1.0)
+}
+
+/// As `render_single_frame_cached`, scaling text overlay font sizes by
+/// `text_scale` (target_height / export_height) so text keeps its export
+/// relative size in a preview bitmap that differs from the export size.
+pub fn render_single_frame_cached_scaled(
+    timeline: &miniter_domain::Timeline,
+    timestamp: Timestamp,
+    width: u32,
+    height: u32,
+    decode_cache: &mut ExportDecodeCache,
+    text_scale: f32,
+) -> Result<Vec<u8>, ExportError> {
+    let mut plan = plan_frame(timeline, timestamp, width, height, SubtitleMode::Soft);
+    if text_scale != 1.0 {
+        miniter_render_plan::preview::scale_text_styles(&mut plan.root, text_scale);
+    }
     render_node(
         &plan.root,
         width as usize,
@@ -2217,7 +2252,7 @@ fn preview_sources_key(root: &RenderNode) -> u64 {
 }
 
 pub fn render_preview_frame(
-    timeline: &miniter_domain::Timeline,
+    project: &miniter_domain::Project,
     timestamp: Timestamp,
     width: u32,
     height: u32,
@@ -2231,7 +2266,12 @@ pub fn render_preview_frame(
         ));
     }
 
-    let mut plan = plan_frame(timeline, timestamp, width, height, subtitle_mode);
+    let mut plan = plan_frame(&project.timeline, timestamp, width, height, subtitle_mode);
+    let export_height = resolved_export_height(project);
+    if export_height > 0 {
+        let text_scale = height as f32 / export_height as f32;
+        miniter_render_plan::preview::scale_text_styles(&mut plan.root, text_scale);
+    }
     if let Some(clip_id) = ignore_crop_clip_id {
         miniter_render_plan::preview::strip_crop(&mut plan.root, clip_id);
     }

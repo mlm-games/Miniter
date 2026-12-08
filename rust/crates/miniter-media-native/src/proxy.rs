@@ -185,8 +185,28 @@ pub fn decode_thumbnails_for_playback(
     duration_us: i64,
     hardware_acceleration: bool,
 ) -> Result<Vec<RgbaFrame>, crate::decoders::DecodeError> {
+    decode_thumbnails_for_playback_sized(path, count, duration_us, hardware_acceleration, 0, 0)
+}
+
+/// As [`decode_thumbnails_for_playback`], downscaling each frame to fit
+/// (`max_width`, `max_height`) in Rust before it crosses the FFI boundary.
+pub fn decode_thumbnails_for_playback_sized(
+    path: &Path,
+    count: usize,
+    duration_us: i64,
+    hardware_acceleration: bool,
+    max_width: u32,
+    max_height: u32,
+) -> Result<Vec<RgbaFrame>, crate::decoders::DecodeError> {
     let source = playback_source_for(path);
-    crate::thumbnailer::extract_thumbnails(&source, count, duration_us, hardware_acceleration)
+    crate::thumbnailer::extract_thumbnails_sized(
+        &source,
+        count,
+        duration_us,
+        hardware_acceleration,
+        max_width,
+        max_height,
+    )
 }
 
 /// Decode `source`, downscale and re-encode to `dest`.

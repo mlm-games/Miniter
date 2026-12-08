@@ -277,6 +277,26 @@ impl Demuxer for SymphoniaDemuxer {
         Ok(())
     }
 
+    fn seek_to_time_us(&mut self, target_us: i64) -> DemuxResult<()> {
+        use symphonia::core::formats::{SeekMode, SeekTo};
+        use symphonia::core::units::Time;
+        let time = Time::try_from_secs_f64((target_us.max(0) as f64) / 1_000_000.0)
+            .unwrap_or_default();
+        self.format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|e| DemuxError::Other(e.to_string()))?;
+        self.current_sample = 0;
+        self.last_pts_us = -1;
+        self.codec_config = self.initial_codec_config.clone();
+        Ok(())
+    }
+
     fn reset(&mut self) -> DemuxResult<()> {
         use symphonia::core::formats::{SeekMode, SeekTo};
         use symphonia::core::units::Time;

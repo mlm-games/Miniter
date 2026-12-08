@@ -171,6 +171,18 @@ impl VideoDecodeSession {
         self.demuxer.format_name()
     }
 
+    /// Seek to a timestamp, landing on a keyframe at or before it so the
+    /// caller only decodes forward from there. The decoder is reset because
+    /// its frame queue no longer relates to the new demux position.
+    pub fn seek_to_time_us(&mut self, target_us: i64) -> Result<(), DecodeError> {
+        self.demuxer.seek_to_time_us(target_us)?;
+        self.finished = false;
+        self.demux_eos = false;
+        self.eos_retries_remaining = 8;
+        self.backend.reset();
+        Ok(())
+    }
+
     /// Seek to a specific sample index (1-based).
     pub fn seek_to_sample(&mut self, sample_id: u32) -> Result<(), DecodeError> {
         self.demuxer.seek_to_sample(sample_id)?;

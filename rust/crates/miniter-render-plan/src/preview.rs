@@ -53,6 +53,36 @@ pub fn rewrite_video_sources(root: &mut RenderNode, map: &mut impl FnMut(&str) -
     }
 }
 
+/// Scale every text overlay's font size by `factor`.
+///
+/// Overlay font sizes are authored in export pixels, so a preview bitmap at a
+/// different height must scale them by target_height / export_height or the
+/// text grows/shrinks relative to the frame whenever the preview size changes
+/// (playback vs paused supersampling, route flips).
+pub fn scale_text_styles(root: &mut RenderNode, factor: f32) {
+    if factor <= 0.0 || factor == 1.0 {
+        return;
+    }
+    match root {
+        RenderNode::Text { overlay, .. } => {
+            overlay.style.font_size = (overlay.style.font_size * factor).max(1.0);
+        }
+        RenderNode::Stack(children) => {
+            for child in children {
+                scale_text_styles(child, factor);
+            }
+        }
+        RenderNode::TransitionBlend { bottom, top, .. } => {
+            scale_text_styles(bottom, factor);
+            scale_text_styles(top, factor);
+        }
+        RenderNode::Masked { source, .. } | RenderNode::Adjustment { source, .. } => {
+            scale_text_styles(source, factor);
+        }
+        _ => {}
+    }
+}
+
 pub fn collect_source_paths(root: &RenderNode, out: &mut Vec<String>) {
     match root {
         RenderNode::VideoFrame { source_path, .. } | RenderNode::Subtitle { source_path, .. } => {

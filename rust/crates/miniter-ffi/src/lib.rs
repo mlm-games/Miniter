@@ -366,7 +366,7 @@ mod native_ffi {
         ) -> Result<FrameData, MiniterError> {
             let state = self.0.0.lock().map_err(|_| MiniterError::LockPoisoned)?;
             let rgba = miniter_media_native::export::render_preview_frame(
-                &state.project.timeline,
+                &state.project,
                 miniter_domain::time::Timestamp::from_micros(timestamp_us.max(0)),
                 width,
                 height,
@@ -682,11 +682,15 @@ mod native_ffi {
         path: String,
         target_us: i64,
         hardware_acceleration: bool,
+        width: u32,
+        height: u32,
     ) -> Result<FrameData, MiniterError> {
-        let frame = miniter_media_native::thumbnailer::extract_thumbnail(
+        let frame = miniter_media_native::thumbnailer::extract_thumbnail_sized(
             &miniter_media_native::proxy::playback_source_for(std::path::Path::new(&path)),
             target_us,
             hardware_acceleration,
+            width,
+            height,
         )
         .map_err(MiniterError::from_decode_error)?;
 
@@ -704,12 +708,16 @@ mod native_ffi {
         count: u32,
         duration_us: i64,
         hardware_acceleration: bool,
+        width: u32,
+        height: u32,
     ) -> Result<Vec<FrameData>, MiniterError> {
-        let frames = miniter_media_native::proxy::decode_thumbnails_for_playback(
+        let frames = miniter_media_native::proxy::decode_thumbnails_for_playback_sized(
             std::path::Path::new(&path),
             count as usize,
             duration_us,
             hardware_acceleration,
+            width,
+            height,
         )
         .map_err(MiniterError::from_decode_error)?;
 
@@ -1385,6 +1393,8 @@ mod web_ffi {
         path: String,
         target_us: f64,
         hardware_acceleration: bool,
+        width: f64,
+        height: f64,
     ) -> Result<String, JsValue> {
         let frame = match extract_thumbnail_inner(&path, target_us, hardware_acceleration).await {
             Ok(f) => f,
@@ -1394,6 +1404,11 @@ mod web_ffi {
             }
             Err(e) => return Err(e),
         };
+        let frame = miniter_media_native::thumbnailer::downscale_to_fit(
+            &frame,
+            width.max(0.0) as u32,
+            height.max(0.0) as u32,
+        );
 
         serde_json::to_string(&encode_frame(frame))
             .map_err(|e| JsValue::from_str(&format!("Serialization error: {e}")))
@@ -1455,6 +1470,8 @@ mod web_ffi {
         count: u32,
         duration_us: f64,
         hardware_acceleration: bool,
+        width: f64,
+        height: f64,
     ) -> Result<String, JsValue> {
         let frames = match extract_thumbnails_inner(
             &path,
@@ -1472,7 +1489,13 @@ mod web_ffi {
             Err(e) => return Err(e),
         };
 
-        let mapped: Vec<WasmFrameData> = frames.into_iter().map(encode_frame).collect();
+        let max_w = width.max(0.0) as u32;
+        let max_h = height.max(0.0) as u32;
+        let mapped: Vec<WasmFrameData> = frames
+            .iter()
+            .map(|f| miniter_media_native::thumbnailer::downscale_to_fit(f, max_w, max_h))
+            .map(|f| encode_frame(f))
+            .collect();
         serde_json::to_string(&mapped)
             .map_err(|e| JsValue::from_str(&format!("Serialization error: {e}")))
     }

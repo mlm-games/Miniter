@@ -160,6 +160,23 @@ impl<R: Read + Seek + Send> Demuxer for IvfDemuxer<R> {
         Err(DemuxError::Other("IVF seek not implemented".into()))
     }
 
+    fn seek_to_time_us(&mut self, target_us: i64) -> DemuxResult<()> {
+        let target_frame = ((target_us.max(0) as f64) * self.fps / 1_000_000.0) as u32;
+        self.reader.seek(SeekFrom::Start(32))?;
+        for _ in 0..target_frame {
+            let mut size_buf = [0u8; 4];
+            self.reader.read_exact(&mut size_buf)?;
+            let size = u32::from_le_bytes(size_buf);
+            let mut pts_buf = [0u8; 8];
+            self.reader.read_exact(&mut pts_buf)?;
+            self.reader.seek(SeekFrom::Current(size as i64))?;
+        }
+        self.current_frame = target_frame;
+        self.pts_us = (target_frame as f64 * 1_000_000.0 / self.fps) as i64;
+        self.done = target_frame >= self.frame_count;
+        Ok(())
+    }
+
     fn reset(&mut self) -> DemuxResult<()> {
         self.reader.seek(SeekFrom::Start(32))?;
         self.current_frame = 0;

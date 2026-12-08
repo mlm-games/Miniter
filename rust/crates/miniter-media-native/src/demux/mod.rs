@@ -110,6 +110,10 @@ pub trait Demuxer: Send {
     fn codec_description(&self) -> &[u8];
     fn next_sample(&mut self) -> DemuxResult<Option<DemuxedSample>>;
     fn seek_to_sample(&mut self, sample_id: u32) -> DemuxResult<()>;
+    /// Seek so the next sample is at or before `target_us` (a keyframe at or
+    /// before the target where the container supports it), letting callers
+    /// decode forward the rest of the way instead of from the file start.
+    fn seek_to_time_us(&mut self, target_us: i64) -> DemuxResult<()>;
     fn reset(&mut self) -> DemuxResult<()>;
     fn format_name(&self) -> &'static str;
 }

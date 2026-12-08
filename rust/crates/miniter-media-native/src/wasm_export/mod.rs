@@ -127,6 +127,14 @@ impl DecodeSession {
             Self::Image(_) => Ok(()),
         }
     }
+
+    fn seek_to_time_us(&mut self, target_us: i64) -> Result<(), DecodeError> {
+        match self {
+            Self::File(session) => session.seek_to_time_us(target_us),
+            Self::Memory(session) => session.seek_to_time_us(target_us),
+            Self::Image(_) => Ok(()),
+        }
+    }
 }
 
 struct ExportDecodeSession {
@@ -275,12 +283,17 @@ impl<'a> ExportDecodeCache<'a> {
                 .sessions
                 .get_mut(&clip_id)
                 .ok_or_else(|| "decode cache internal error".to_string())?;
-            if target_us < entry.last_pts {
-                entry
-                    .session
-                    .reset()
-                    .map_err(|e| format!("decode reset failed: {e}"))?;
-                entry.last_pts = 0;
+            const SEEK_FORWARD_THRESHOLD_US: i64 = 1_500_000;
+            if target_us < entry.last_pts
+                || target_us - entry.last_pts > SEEK_FORWARD_THRESHOLD_US
+            {
+                if entry.session.seek_to_time_us(target_us).is_err() {
+                    entry
+                        .session
+                        .reset()
+                        .map_err(|e| format!("decode reset failed: {e}"))?;
+                }
+                entry.last_pts = target_us;
                 entry.last_frame = None;
                 entry.pending_frame = None;
             }
@@ -2970,20 +2983,88 @@ where
     if let Some(clip_id) = ignore_crop_clip_id {
         miniter_render_plan::preview::strip_crop(&mut plan.root, clip_id);
     }
-
-    let mut paths: Vec<String> = Vec::new();
-    miniter_render_plan::preview::collect_source_paths(&plan.root, &mut paths);
-    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
-    for path in paths {
-        if let Some(bytes) = (*load_source)(&path) {
-            files.insert(path, bytes);
-        }
+    let export_height = crate::export::resolved_export_height(project);
+    if export_height > 0 {
+        let text_scale = height as f32 / export_height as f32;
+        miniter_render_plan::preview::scale_text_styles(&mut plan.root, text_scale);
     }
 
-    let mut decode_cache = ExportDecodeCache::new(&files, hardware_acceleration);
-    decode_cache.default_width = width;
-    decode_cache.default_height = height;
-    render_node(&plan.root, width as usize, height as usize, &mut decode_cache)
+    // The decode cache persists across preview frames (keyed by the project's
+    // source set): rebuilding it per frame re-opened every clip and decoded
+    // from the file start on every scrub tick. Sessions own their bytes, so
+    // on a cache hit the registered files are not even re-read; the files map
+    // is leaked on rebuild to satisfy the cache's lifetime (bounded by
+    // project switches, and the registry already holds the same bytes).
+    fn preview_cache_key(project: &Project) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |hash: &mut u64, bytes: &[u8]| {
+            for byte in bytes {
+                *hash ^= *byte as u64;
+                *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for track in &project.timeline.tracks {
+            for clip in &track.clips {
+                let path = match &clip.kind {
+                    ClipKind::Video(video) => Some(video.source_path.as_str()),
+                    ClipKind::Subtitle(sub) => Some(sub.source_path.as_str()),
+                    _ => None,
+                };
+                if let Some(path) = path {
+                    mix(&mut hash, path.as_bytes());
+                    mix(&mut hash, &[0]);
+                }
+            }
+        }
+        hash
+    }
+
+    thread_local! {
+        static PREVIEW_DECODE_CACHE: std::cell::RefCell<
+            Option<(u64, bool, ExportDecodeCache<'static>)>,
+        > = const { std::cell::RefCell::new(None) };
+    }
+
+    let key = preview_cache_key(project);
+    PREVIEW_DECODE_CACHE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let stale = match slot.as_ref() {
+            Some((cached_key, cached_hw, _)) => *cached_key != key || *cached_hw != hardware_acceleration,
+            None => true,
+        };
+        if stale {
+            let mut paths: Vec<String> = Vec::new();
+            miniter_render_plan::preview::collect_source_paths(&plan.root, &mut paths);
+            // Include every timeline source, not just those visible at this
+            // timestamp, so a later frame naming another clip still finds it.
+            for track in &project.timeline.tracks {
+                for clip in &track.clips {
+                    let path = match &clip.kind {
+                        ClipKind::Video(video) => Some(video.source_path.as_str()),
+                        ClipKind::Subtitle(sub) => Some(sub.source_path.as_str()),
+                        _ => None,
+                    };
+                    if let Some(path) = path {
+                        if !paths.iter().any(|p| p == path) {
+                            paths.push(path.to_string());
+                        }
+                    }
+                }
+            }
+            let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+            for path in paths {
+                if let Some(bytes) = (*load_source)(&path) {
+                    files.insert(path, bytes);
+                }
+            }
+            let files: &'static HashMap<String, Vec<u8>> = Box::leak(Box::new(files));
+            *slot = Some((key, hardware_acceleration, ExportDecodeCache::new(files, hardware_acceleration)));
+        }
+        let (_, _, decode_cache) = slot.as_mut().expect("preview cache installed above");
+        decode_cache.default_width = width;
+        decode_cache.default_height = height;
+        render_node(&plan.root, width as usize, height as usize, decode_cache)
+    })
 }
 
 #[cfg(test)]
