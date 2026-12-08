@@ -689,6 +689,12 @@ fun EditorVideoPreview(
                 }
                 val newPlayhead = expectedMs
 
+                if (ticks % 15 == 0 && newPlayhead in audioStartMs until audioEndMs &&
+                    !audioPlayerState.isPlaying
+                ) {
+                    audioPlayerState.play()
+                }
+
                 if (newPlayhead >= audioEndMs) {
                     playbackEmit(audioEndMs)
                     onPlayingChange(false)
@@ -758,6 +764,12 @@ fun EditorVideoPreview(
             // the playhead tracks the frame actually on screen, so decoder
             // buffering pauses the playhead instead of desyncing from it.
             val playerSourceMs = (playerState.currentTime * 1000.0).toLong()
+            // The seek-then-play at loop entry can be dropped by the player
+            // during prepare (play intent lost, clock frozen at the seek
+            // point); re-assert periodically while VM wants playback.
+            if (ticks % 15 == 0 && !playerState.isPlaying) {
+                playerState.play()
+            }
             var newPlayhead = if (playerSourceMs >= primaryVideo.sourceStartMs &&
                 playerSourceMs <= fullFileDurationMs * 2L
             ) {
