@@ -2983,7 +2983,7 @@ where
     if let Some(clip_id) = ignore_crop_clip_id {
         miniter_render_plan::preview::strip_crop(&mut plan.root, clip_id);
     }
-    let export_height = crate::export::resolved_export_height(project);
+    let export_height = resolve_render_settings(project).height;
     if export_height > 0 {
         let text_scale = height as f32 / export_height as f32;
         miniter_render_plan::preview::scale_text_styles(&mut plan.root, text_scale);
