@@ -287,6 +287,8 @@ pub struct RealtimeMixer {
     cache: HashMap<String, DecodedAudio>,
     processed: HashMap<usize, DecodedAudio>,
     duration_frames: usize,
+    peak_l_bits: std::sync::atomic::AtomicU32,
+    peak_r_bits: std::sync::atomic::AtomicU32,
 }
 
 impl RealtimeMixer {
@@ -367,6 +369,8 @@ impl RealtimeMixer {
             cache,
             processed,
             duration_frames,
+            peak_l_bits: std::sync::atomic::AtomicU32::new(0),
+            peak_r_bits: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -490,7 +494,38 @@ impl RealtimeMixer {
         for sample in &mut out {
             *sample = sample.clamp(-1.0, 1.0);
         }
+        self.track_peaks(&out);
         out
+    }
+
+    fn track_peaks(&self, out: &[f32]) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let channels = self.config.channels.max(1) as usize;
+        let mut peak = [0.0f32; 2];
+        for (i, sample) in out.iter().enumerate() {
+            let ch = (i % channels).min(1);
+            let mag = sample.abs();
+            if mag.is_finite() && mag > peak[ch] {
+                peak[ch] = mag;
+            }
+        }
+        if channels == 1 {
+            peak[1] = peak[0];
+        }
+        self.peak_l_bits
+            .fetch_max(peak[0].to_bits(), Relaxed);
+        self.peak_r_bits
+            .fetch_max(peak[1].to_bits(), Relaxed);
+    }
+
+    /// Per-channel peak magnitudes rendered since the last call (0.0..=1.0
+    /// for clamped output, mono duplicated to both). Resets the trackers.
+    pub fn take_peaks(&self) -> (f32, f32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            f32::from_bits(self.peak_l_bits.swap(0, Relaxed)),
+            f32::from_bits(self.peak_r_bits.swap(0, Relaxed)),
+        )
     }
 }
 
@@ -909,6 +944,30 @@ mod tests {
         .unwrap();
         let peak = mixed.samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
         assert!(peak > 0.1 && peak < 0.3, "only the solo track sounds, peak {peak}");
+    }
+
+    #[test]
+    fn take_peaks_reports_rendered_levels_once() {
+        let dir = std::env::temp_dir().join("miniter-peaks-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        write_tone(&path, 440.0, 1);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut map = HashMap::new();
+        map.insert("tone.wav".to_string(), bytes);
+        let project = project_with(vec![audio_clip("tone.wav", 0, 1_000_000)]);
+        let mixer = RealtimeMixer::new_with_source_map(
+            &project,
+            MixConfig { sample_rate: 48_000, channels: 1 },
+            Some(&map),
+        )
+        .unwrap();
+        let _ = mixer.render_window(0, 4_800);
+        let (l, r) = mixer.take_peaks();
+        assert!(l > 0.1, "tone peak tracked, got {l}");
+        assert_eq!(l, r, "mono duplicates to both channels");
+        let (l2, _) = mixer.take_peaks();
+        assert_eq!(l2, 0.0, "peaks reset after take");
     }
 
     fn project_with(clips: Vec<Clip>) -> Project {
