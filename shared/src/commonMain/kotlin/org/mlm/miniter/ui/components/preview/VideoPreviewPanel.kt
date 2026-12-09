@@ -1556,7 +1556,24 @@ fun EditorVideoPreview(
                         }
 
                         if (surfaceReady) {
-                            Box(modifier = Modifier.fillMaxSize()) {
+                            // The surface renders into the same canvas rect
+                            // the composite targets (contentArea), not the
+                            // whole panel box: filling the box made its
+                            // letterboxing and transform shifts disagree
+                            // with the composite geometry, so the picture
+                            // jumped size whenever the surface showed
+                            // through (native route, or before the first
+                            // composite frame of a segment lands).
+                            val canvasDensity = LocalDensity.current
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(
+                                        width = with(canvasDensity) { contentArea.width.toDp() },
+                                        height = with(canvasDensity) { contentArea.height.toDp() },
+                                    )
+                                    .clipToBounds(),
+                            ) {
                                 // The surface view sizes itself once from
                                 // the constraints at creation; during
                                 // initial layout those are transient (the
@@ -1568,7 +1585,15 @@ fun EditorVideoPreview(
                                         playerState = playerState,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .then(clipTransformModifier(primaryDisplay, viewportSize))
+                                            .then(
+                                                clipTransformModifier(
+                                                    primaryDisplay,
+                                                    IntSize(
+                                                        contentArea.width.toInt().coerceAtLeast(1),
+                                                        contentArea.height.toInt().coerceAtLeast(1),
+                                                    ),
+                                                ),
+                                            )
                                             .then(surfaceEffectsModifier(primaryVideo?.filters.orEmpty(), primaryVideo?.opacity ?: 1f)),
                                     )
                                 }
