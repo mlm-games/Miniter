@@ -1905,7 +1905,6 @@ fun EditorVideoPreview(
     }
 }
 
-<
 private const val PLAYBACK_MAX_LONG_EDGE = 1280
 private const val PLAYBACK_MAX_PIXELS = 1_048_576
 private const val PLAYBACK_STALE_FALLBACK_US = 1_000_000L
