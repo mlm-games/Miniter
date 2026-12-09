@@ -361,7 +361,12 @@ fun EditorVideoPreview(
     val settingsRepository: SettingsRepository<AppSettings> = koinInject()
     val settings by settingsRepository.flow.collectAsState(settingsRepository.schema.default)
     val store: RustProjectStore = koinInject()
-    val previewSession = remember(store) { store.currentSessionOrNull() }
+    // Not remembered: the panel composes before the Rust session exists
+    // (project loading is async), and caching that first null would leave
+    // text shaping without a session for the panel's whole life. Reading
+    // it per recomposition picks the session up on the snapshot change
+    // that accompanies its creation.
+    val previewSession = store.currentSessionOrNull()
     val playerState = rememberVideoPlayerState()
 
     val visibleMedia = remember(snapshot, playheadMs) {

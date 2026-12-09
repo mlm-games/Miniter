@@ -228,7 +228,11 @@ fun ShapedTextOverlay(
         parseArgbColor(style.color, Color.White) ?: Color.White
     }
     val stroke = if (interactionOnly) null else parseArgbColor(style.outlineColor)
-    val background = parseArgbColor(style.backgroundColor, Color.Transparent)
+    // In composite mode the Rust frame already carries the plate and the
+    // glyphs; painting this box's background again would cover them with
+    // an opaque rectangle (only glyph parts outside this box peeked out).
+    val background = if (interactionOnly) Color.Transparent
+        else parseArgbColor(style.backgroundColor, Color.Transparent)
 
     Box(
         modifier = modifier
@@ -244,8 +248,10 @@ fun ShapedTextOverlay(
             val height = with(density) { outline.boundsHeight.toDp().coerceAtLeast(1.dp) }
             Canvas(modifier = Modifier.size(width, height)) {
                 // The stream's origin is the first baseline; the block's bounds
-                // start at its top edge, so shift down by the ascent.
-                val origin = Offset(0f, -outline.minY)
+                // start at their top-left, so shift by (-minX, -minY). The X
+                // shift matters for italic/leading glyphs whose minX is
+                // negative (glyphs otherwise spill left of the background).
+                val origin = Offset(-outline.minX, -outline.minY)
                 drawGlyphs(outline, fill, stroke, style.outlineWidth * scalePx, style.shadow, origin, style.bold, size.height)
             }
         } else {
