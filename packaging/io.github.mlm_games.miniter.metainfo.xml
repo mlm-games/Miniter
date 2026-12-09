@@ -23,6 +23,29 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.6" date="2026-12-09" type="stable">
+      <description>
+        <ul>
+          <li>deps: videoson 0.7.2</li>
+          <li>preview: cross clip boundaries without parking</li>
+          <li>preview: hold playhead until master clock catches up</li>
+          <li>audio: realtime mixer peak tracking for meters</li>
+          <li>preview: hold playhead until master clock catches up</li>
+          <li>transform: transparent outside frame, no edge streaks</li>
+          <li>preview: live session for shaping, align glyphs, unhide composite text</li>
+          <li>edit: roll clip command for edit-point rolls</li>
+          <li>audio: soloed tracks are the only audible ones</li>
+          <li>preview: stop at clip end instead of restarting</li>
+          <li>test: curved overlay draws glyphs</li>
+          <li>preview: play through clip gaps, last frame at end</li>
+          <li>deps: muxfin 0.7.1 export durations</li>
+          <li>fix: image stills, text effects, end-of-clip loop</li>
+          <li>test: realtime mixer source-map decode</li>
+          <li>audio: realtime mixer source-map constructor</li>
+          <li>audio: realtime window mixer</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.5" date="2026-12-08" type="stable">
       <description>
         <ul>
