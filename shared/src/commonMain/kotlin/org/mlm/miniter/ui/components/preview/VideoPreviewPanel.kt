@@ -542,6 +542,11 @@ fun EditorVideoPreview(
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
     val currentCanPlayPrimary by rememberUpdatedState(canPlayPrimary)
+    val currentWantsComposite by rememberUpdatedState(wantsComposite)
+    val currentSurfaceCanRepresentScene by rememberUpdatedState(surfaceCanRepresentScene)
+    val currentCompositePlayheadMs by rememberUpdatedState(
+        if (compositePlayheadUs == Long.MIN_VALUE) null else compositePlayheadUs / 1000L
+    )
     // Playback-loop emissions go through a non-snapping setter: routing them
     // through the scrub seek snaps ticks near clip edges back onto the edge,
     // which the loop then reads as an external seek and re-anchors to,
@@ -1099,6 +1104,25 @@ fun EditorVideoPreview(
                     } else {
                         audioPlayerState.pause()
                     }
+                }
+            }
+
+            // Pace forward emission to the composite picture on scenes
+            // the surface cannot stand in for: the master clock otherwise
+            // races seconds ahead of the last published frame during
+            // slow renders (cold decodes at clip boundaries), so the
+            // player bar moved over a frozen preview. Clamping to 1s
+            // past the shown frame keeps bar and picture together; on
+            // publish the playhead catches up to the master clock in one
+            // step. Never moves backward (lastEmittedMs is the floor)
+            // and never engages before the first publish.
+            if (currentWantsComposite && !currentSurfaceCanRepresentScene &&
+                externalMs == lastEmittedMs && newPlayhead > lastEmittedMs
+            ) {
+                val publishedMs = currentCompositePlayheadMs
+                if (publishedMs != null) {
+                    val ceiling = maxOf(publishedMs + 1000L, lastEmittedMs)
+                    if (newPlayhead > ceiling) newPlayhead = ceiling
                 }
             }
 
