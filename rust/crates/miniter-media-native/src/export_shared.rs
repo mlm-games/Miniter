@@ -1559,6 +1559,47 @@ pub(crate) fn apply_video_filters(
                     *pixels = transform_rgba(pixels, w, h, 1.0 + 2.0 * margin, dx, dy, 0.0);
                 }
             }
+            VideoFilter::BackgroundBlur {
+                key_color,
+                tolerance,
+                softness,
+                radius,
+            } => {
+                let key = parse_argb_hex(key_color, [0, 255, 0, 255]);
+                let (kcb, kcr) = filters::chroma_components(
+                    key[0] as f32 / 255.0,
+                    key[1] as f32 / 255.0,
+                    key[2] as f32 / 255.0,
+                );
+                let tol = tolerance.clamp(0.0, 1.0);
+                let soft = softness.clamp(1.0 / 255.0, 1.0);
+                let mut blurred = pixels.clone();
+                filters::blur_gaussian_rgba(&mut blurred, w, h, *radius);
+                for (px, bg) in pixels
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(blurred.as_chunks::<4>().0)
+                {
+                    let matte = filters::chroma_matte(
+                        px[0] as f32 / 255.0,
+                        px[1] as f32 / 255.0,
+                        px[2] as f32 / 255.0,
+                        kcb,
+                        kcr,
+                        tol,
+                        soft,
+                    );
+                    if matte < 1.0 {
+                        for c in 0..4 {
+                            px[c] = (bg[c] as f32
+                                + (px[c] as f32 - bg[c] as f32) * matte)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
             VideoFilter::Brightness { value } => filters::adjust_brightness(pixels, *value),
             VideoFilter::Contrast { value } => filters::adjust_contrast(pixels, *value),
             VideoFilter::Saturation { value } => filters::adjust_saturation(pixels, *value),

@@ -394,6 +394,17 @@ fn filter_param_mut<'a>(filter: &'a mut VideoFilter, suffix: &str) -> Option<&'a
         VideoFilter::Stabilize { smoothness, .. } => {
             (suffix == "stabilize_smoothness").then_some(smoothness)
         }
+        VideoFilter::BackgroundBlur {
+            radius,
+            tolerance,
+            softness,
+            ..
+        } => match suffix {
+            "bgblur_radius" => Some(radius),
+            "bgblur_tolerance" => Some(tolerance),
+            "bgblur_softness" => Some(softness),
+            _ => None,
+        },
         VideoFilter::CanvasBackground { blur_radius, .. } => {
             (suffix == "canvas_blur").then_some(blur_radius)
         }

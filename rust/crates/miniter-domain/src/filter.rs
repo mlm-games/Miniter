@@ -240,6 +240,19 @@ pub enum VideoFilter {
         #[serde(default)]
         offsets: Vec<StabilizeOffset>,
     },
+    /// Cutout background blur: key out `key_color` with the same matte
+    /// math as ChromaKey, keep the subject sharp, blur everything behind
+    /// it. For chroma-keyed footage; empty key color keeps green screen.
+    BackgroundBlur {
+        #[serde(default = "default_chroma_key_color")]
+        key_color: String,
+        #[serde(default = "default_chroma_tolerance")]
+        tolerance: f32,
+        #[serde(default = "default_chroma_softness")]
+        softness: f32,
+        #[serde(default = "default_bg_blur_radius")]
+        radius: f32,
+    },
     Opacity {
         value: f32,
     },
@@ -259,6 +272,10 @@ pub struct StabilizeOffset {
 
 fn default_stabilize_smoothness() -> f32 {
     0.5
+}
+
+fn default_bg_blur_radius() -> f32 {
+    12.0
 }
 
 fn default_canvas_color() -> String {

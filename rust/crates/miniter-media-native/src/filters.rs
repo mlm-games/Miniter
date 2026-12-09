@@ -386,12 +386,12 @@ pub fn apply_color_grade(buf: &mut [u8], grade: &ColorGrade) {
     });
 }
 
-fn chroma_components(r: f32, g: f32, b: f32) -> (f32, f32) {
+pub(crate) fn chroma_components(r: f32, g: f32, b: f32) -> (f32, f32) {
     let y = 0.299 * r + 0.587 * g + 0.114 * b;
     (0.564 * (b - y), 0.713 * (r - y))
 }
 
-fn chroma_matte(r: f32, g: f32, b: f32, key_cb: f32, key_cr: f32, tol: f32, soft: f32) -> f32 {
+pub(crate) fn chroma_matte(r: f32, g: f32, b: f32, key_cb: f32, key_cr: f32, tol: f32, soft: f32) -> f32 {
     let (cb, cr) = chroma_components(r, g, b);
     let distance = ((cb - key_cb).powi(2) + (cr - key_cr).powi(2)).sqrt();
     ((distance - tol) / soft).clamp(0.0, 1.0)
