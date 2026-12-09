@@ -494,6 +494,21 @@ fun EditorVideoPreview(
     val wantsComposite =
         isWasmPlatform || !nativeRouteSuffices || (hasVideoLayer && !surfaceReady) || hasCurvedText
 
+    // The surface can stand in for the composite when the scene is a
+    // single video layer whose effects it draws itself (transform via
+    // graphicsLayer, colour via matrix): the same eligibility as the
+    // native route, plus transform, which the native gate sends to Rust.
+    val surfaceCanRepresentScene = surfaceReady && !isWasmPlatform && !hasCurvedText &&
+        videosByZ.size == 1 &&
+        videosByZ.single().let { video ->
+            video.masks.isEmpty() &&
+                video.blendMode == RustBlendMode.Normal &&
+                video.filters.none {
+                    it.enabled && filterNeedsRust(it.filter) &&
+                        it.filter !is RustTransformFilterSnapshot
+                }
+        }
+
 
     var visualScale by remember { mutableFloatStateOf(initialVisualScale) }
     var visualTranslateX by remember { mutableFloatStateOf(initialVisualTranslateX) }
@@ -1490,15 +1505,21 @@ fun EditorVideoPreview(
     }
 
     val compositeBitmap = remember(compositeFrame) { compositeFrame?.toImageBitmap() }
-    // Who draws the overlay words is one decision, not freshness AND-ed with the
-    // route: while a composited frame is on screen, Rust draws them; otherwise
-    // this panel does, from shaped outlines.
-    val wordsDrawnByComposite = wantsComposite && compositeBitmap != null
     // Hold the last composite frame while it is the intended display:
-    // hiding it whenever a render lags the playhead let the raw surface
+    // hiding it whenever a render lagged the playhead let the raw surface
     // underneath show through at the wrong aspect and sharpness, so the
-    // picture flickered in size every time freshness toggled.
-    val compositeIsFresh = compositeBitmap != null
+    // picture flickered in size every time freshness toggled. The one
+    // exception is a long render stall (>1s behind the playhead) on a
+    // scene the surface represents identically (same canvas rect and
+    // transforms): there the moving surface beats a frozen held frame,
+    // and normal render cadence never reaches the threshold.
+    val compositeIsFresh = compositeBitmap != null &&
+        (!isPlaying || !surfaceCanRepresentScene ||
+            renderTimestampUs - compositePlayheadUs <= PLAYBACK_STALE_FALLBACK_US)
+    // Who draws the overlay words follows whichever display is on
+    // screen: while a composited frame shows, Rust draws them;
+    // otherwise this panel does, from shaped outlines.
+    val wordsDrawnByComposite = wantsComposite && compositeBitmap != null && compositeIsFresh
     val thumbnailBitmap = remember(thumbnailFallback) { thumbnailFallback?.toImageBitmap() }
 
     val transformModifier = Modifier
@@ -1846,6 +1867,7 @@ fun EditorVideoPreview(
 }
 
 private const val PLAYBACK_MAX_LONG_EDGE = 1280
+private const val PLAYBACK_STALE_FALLBACK_US = 1_000_000L
 private const val PLAYBACK_MAX_PIXELS = 1_048_576
 private const val PAUSED_MAX_LONG_EDGE = 2560
 private val PAUSED_MAX_PIXELS = MAX_PREVIEW_PIXELS.toInt()
