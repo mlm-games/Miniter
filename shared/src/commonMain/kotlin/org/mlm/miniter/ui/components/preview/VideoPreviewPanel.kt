@@ -179,6 +179,8 @@ private fun collectVisibleMedia(
 
     val playheadUs = playheadMs * 1000L
     val tracks = snapshot.timeline.tracks
+    val timelineEndUs = tracks.flatMap { it.clips }
+        .maxOfOrNull { it.timelineStartUs + it.timelineDurationUs } ?: 0L
 
     val visibleMedia = mutableListOf<VisibleMedia>()
 
@@ -189,9 +191,16 @@ private fun collectVisibleMedia(
             val clipStartUs = clip.timelineStartUs
             val clipEndUs = clipStartUs + clip.timelineDurationUs
 
-            // Inclusive at the exact end: the playhead resting on a clip's
-            // end should still show its last frame, not the empty placeholder.
-            if (playheadUs < clipStartUs || playheadUs > clipEndUs) return@forEach
+            // Inclusive at the exact end only for the timeline's final
+            // clip (playhead resting there shows its last frame instead of
+            // the placeholder). At intermediate boundaries the next clip
+            // must win immediately: inclusive ends there made primary flip
+            // back to the previous clip whenever playback emitted the
+            // boundary timestamp, oscillating across the boundary forever.
+            val atClipEnd = playheadUs == clipEndUs
+            if (playheadUs < clipStartUs || playheadUs > clipEndUs ||
+                (atClipEnd && clipEndUs < timelineEndUs)
+            ) return@forEach
 
             when (val kind = clip.kind) {
                 is RustVideoClipKind -> {
@@ -508,6 +517,7 @@ fun EditorVideoPreview(
     }
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
+    val currentCanPlayPrimary by rememberUpdatedState(canPlayPrimary)
     // Playback-loop emissions go through a non-snapping setter: routing them
     // through the scrub seek snaps ticks near clip edges back onto the edge,
     // which the loop then reads as an external seek and re-anchors to,
@@ -734,7 +744,7 @@ fun EditorVideoPreview(
                 // Startup grace (see the main loop): ignore the master's
                 // stale pre-seek position instead of jumping backward.
                 if (!audioPlayerState.isPlaying && externalMs == lastEmittedMs &&
-                    kotlin.math.abs(expectedMs - lastEmittedMs) > 250L
+                    (kotlin.math.abs(expectedMs - lastEmittedMs) > 250L || expectedMs < lastEmittedMs)
                 ) {
                     expectedMs = lastEmittedMs
                     if (ticks % 15 == 0 && !audioPlayerState.isLoading) {
@@ -778,10 +788,21 @@ fun EditorVideoPreview(
                 }
 
                 if (newPlayhead >= audioEndMs) {
-                    playbackEmit(audioEndMs)
-                    onPlayingChange(false)
-                    playerState.pause()
-                    audioPlayerState.pause()
+                    val timelineEndMs = snapshot?.timeline?.tracks
+                        ?.flatMap { it.clips }
+                        ?.maxOfOrNull { it.timelineStartUs + it.timelineDurationUs }
+                        ?.div(1000L) ?: audioEndMs
+                    if (audioEndMs < timelineEndMs) {
+                        // Timeline continues past this audio clip: step over
+                        // the boundary and let the relaunch take the next
+                        // clip (or the gap loop), still playing.
+                        playbackEmit(audioEndMs + 1L)
+                    } else {
+                        playbackEmit(audioEndMs)
+                        onPlayingChange(false)
+                        playerState.pause()
+                        audioPlayerState.pause()
+                    }
                     break
                 }
 
@@ -791,7 +812,15 @@ fun EditorVideoPreview(
             return@LaunchedEffect
         }
 
-        if (!canPlayPrimary) {
+        // A clip boundary can switch the primary path: its URI is briefly
+        // null while the load effect reopens it. Wait for that instead of
+        // cancelling playback intent (which parked playback at boundaries).
+        var uriWaits = 0
+        while (isActive && !currentCanPlayPrimary && uriWaits < 50) {
+            delay(100)
+            uriWaits++
+        }
+        if (!currentCanPlayPrimary) {
             onPlayingChange(false)
             playerState.pause()
             audioPlayerState.pause()
@@ -891,8 +920,12 @@ fun EditorVideoPreview(
             // the emitted position and reseek the audio master to it until
             // the master clock is running near the seek target.
             val masterPlaying = if (separateAudio) audioPlayerState.isPlaying else playerState.isPlaying
+            // Any backward candidate while the master is not running is
+            // stale-position artifact (e.g. exactly the next clip's start,
+            // which would flip primary back to the previous clip at its
+            // inclusive end and oscillate across the boundary).
             if (!masterPlaying && externalMs == lastEmittedMs &&
-                kotlin.math.abs(newPlayhead - lastEmittedMs) > 250L
+                (kotlin.math.abs(newPlayhead - lastEmittedMs) > 250L || newPlayhead < lastEmittedMs)
             ) {
                 newPlayhead = lastEmittedMs
                 if (separateAudio && ac != null && ticks % 15 == 0 && !audioPlayerState.isLoading) {
@@ -997,10 +1030,24 @@ fun EditorVideoPreview(
             }
 
             if (newPlayhead >= clipEndMs) {
-                playbackEmit(clipEndMs)
-                onPlayingChange(false)
-                playerState.pause()
-                audioPlayerState.pause()
+                val timelineEndMs = snapshot?.timeline?.tracks
+                    ?.flatMap { it.clips }
+                    ?.maxOfOrNull { it.timelineStartUs + it.timelineDurationUs }
+                    ?.div(1000L) ?: clipEndMs
+                if (clipEndMs < timelineEndMs) {
+                    // Primary clip ended but the timeline continues (next
+                    // clip takes over): step 1ms past the boundary so
+                    // composition switches the primary clip and this effect
+                    // relaunches onto it, still playing, instead of parking
+                    // paused at the boundary forever (Play at exactly the
+                    // old clip end would immediately re-break the same way).
+                    playbackEmit(clipEndMs + 1L)
+                } else {
+                    playbackEmit(clipEndMs)
+                    onPlayingChange(false)
+                    playerState.pause()
+                    audioPlayerState.pause()
+                }
                 break
             }
 
