@@ -307,6 +307,7 @@ fn apply_transform_keyframes(
     for filter in filters.iter_mut() {
         if let VideoFilter::Transform {
             scale: current_scale,
+            scale_y: _,
             translate_x: current_x,
             translate_y: current_y,
             rotate: current_rotate,
@@ -329,6 +330,7 @@ fn apply_transform_keyframes(
     }
     filters.push(VideoFilter::Transform {
         scale: scale.unwrap_or(1.0),
+        scale_y: None,
         translate_x: tx.unwrap_or(0.0),
         translate_y: ty.unwrap_or(0.0),
         rotate: rotate.unwrap_or(0.0),
@@ -345,6 +347,7 @@ fn filter_param_mut<'a>(filter: &'a mut VideoFilter, suffix: &str) -> Option<&'a
     match filter {
         VideoFilter::Transform {
             scale,
+            scale_y: _,
             translate_x,
             translate_y,
             rotate,

@@ -1695,13 +1695,13 @@ fn render_node(
                     let (bottom_scale, top_scale) = transition_scales(*kind, eased);
                     let (bottom_a, top_a) = opacity_pair(*kind, eased);
                     let mut canvas = if bottom_scale != 1.0 {
-                        transform_rgba(&bottom_img, width, height, bottom_scale, 0.0, 0.0, 0.0)
+                        transform_rgba(&bottom_img, width, height, bottom_scale, bottom_scale, 0.0, 0.0, 0.0)
                     } else {
                         bottom_img
                     };
                     filters::scale_alpha(&mut canvas, bottom_a);
                     let mut top_layer = if top_scale != 1.0 {
-                        transform_rgba(&top_img, width, height, top_scale, 0.0, 0.0, 0.0)
+                        transform_rgba(&top_img, width, height, top_scale, top_scale, 0.0, 0.0, 0.0)
                     } else {
                         top_img
                     };

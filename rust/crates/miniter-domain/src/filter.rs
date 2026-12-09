@@ -116,6 +116,8 @@ pub enum VideoFilter {
     },
     Transform {
         scale: f32,
+        #[serde(default)]
+        scale_y: Option<f32>,
         translate_x: f32,
         translate_y: f32,
         rotate: f32,

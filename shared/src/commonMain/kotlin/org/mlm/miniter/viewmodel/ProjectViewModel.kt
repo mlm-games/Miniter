@@ -3867,6 +3867,7 @@ class ProjectViewModel(
             is RustSharpenFilterSnapshot -> RustSharpenFilterSnapshot(newParams["amount"] ?: filter.amount)
             is RustTransformFilterSnapshot -> RustTransformFilterSnapshot(
                 scale = newParams["scale"] ?: filter.scale,
+                scaleY = newParams["scale_y"] ?: filter.scaleY,
                 translateX = newParams["translate_x"] ?: filter.translateX,
                 translateY = newParams["translate_y"] ?: filter.translateY,
                 rotate = newParams["rotate"] ?: filter.rotate,

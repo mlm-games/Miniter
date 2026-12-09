@@ -1284,12 +1284,14 @@ pub(crate) fn transform_rgba(
     src: &[u8],
     width: usize,
     height: usize,
-    scale: f32,
+    scale_x: f32,
+    scale_y: f32,
     tx: f32,
     ty: f32,
     rotate: f32,
 ) -> Vec<u8> {
-    let zoom = scale.clamp(0.05, 50.0);
+    let zoom_x = scale_x.clamp(0.05, 50.0);
+    let zoom_y = scale_y.clamp(0.05, 50.0);
     let rad = rotate.to_radians();
     let (sin_r, cos_r) = rad.sin_cos();
     let mut dst = vec![0u8; width * height * 4];
@@ -1312,8 +1314,8 @@ pub(crate) fn transform_rgba(
 
             u = u - 0.5 - tx;
             v = v - 0.5 - ty;
-            u /= zoom;
-            v /= zoom;
+            u /= zoom_x;
+            v /= zoom_y;
 
             u += 0.5;
             v += 0.5;
@@ -1556,7 +1558,8 @@ pub(crate) fn apply_video_filters(
                 if let Some((dx, dy)) = stabilize_offset_at(offsets, source_pts_us) {
                     let margin =
                         offsets.iter().fold(0f32, |m, o| m.max(o.dx.abs()).max(o.dy.abs()));
-                    *pixels = transform_rgba(pixels, w, h, 1.0 + 2.0 * margin, dx, dy, 0.0);
+                    let zoom = 1.0 + 2.0 * margin;
+                    *pixels = transform_rgba(pixels, w, h, zoom, zoom, dx, dy, 0.0);
                 }
             }
             VideoFilter::BackgroundBlur {
@@ -1732,11 +1735,21 @@ pub(crate) fn apply_video_filters(
             }
             VideoFilter::Transform {
                 scale,
+                scale_y,
                 translate_x,
                 translate_y,
                 rotate,
             } => {
-                *pixels = transform_rgba(pixels, w, h, *scale, *translate_x, *translate_y, *rotate);
+                *pixels = transform_rgba(
+                    pixels,
+                    w,
+                    h,
+                    *scale,
+                    scale_y.unwrap_or(*scale),
+                    *translate_x,
+                    *translate_y,
+                    *rotate,
+                );
             }
             VideoFilter::Reverse => {}
             VideoFilter::Speed { .. } => {}
@@ -3023,7 +3036,7 @@ mod tests {
         // Solid red 8x4; translate +0.5 horizontally must leave the right
         // half transparent instead of smearing the red edge across it.
         let src = vec![255u8, 0, 0, 255].repeat(8 * 4);
-        let out = super::transform_rgba(&src, 8, 4, 1.0, 0.5, 0.0, 0.0);
+        let out = super::transform_rgba(&src, 8, 4, 1.0, 1.0, 0.5, 0.0, 0.0);
         for y in 0..4 {
             for x in 0..8 {
                 let px = &out[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];

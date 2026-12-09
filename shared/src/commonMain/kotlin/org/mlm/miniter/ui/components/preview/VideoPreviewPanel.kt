@@ -285,6 +285,7 @@ private fun visibleVideoOf(
 
 private data class TransformValues(
     val scale: Float,
+    val scaleY: Float,
     val tx: Float,
     val ty: Float,
     val rot: Float,
@@ -295,7 +296,7 @@ private fun clipTransformModifier(
     viewportSize: IntSize,
 ): Modifier = Modifier.graphicsLayer {
     scaleX = tv.scale
-    scaleY = tv.scale
+    scaleY = tv.scaleY
     translationX = tv.tx * viewportSize.width
     translationY = tv.ty * viewportSize.height
     rotationZ = tv.rot
@@ -543,6 +544,11 @@ fun EditorVideoPreview(
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
     val currentCanPlayPrimary by rememberUpdatedState(canPlayPrimary)
     var playbackSizeStep by remember { mutableIntStateOf(0) }
+    val currentWantsComposite by rememberUpdatedState(wantsComposite)
+    val currentSurfaceCanRepresentScene by rememberUpdatedState(surfaceCanRepresentScene)
+    val currentCompositePlayheadMs by rememberUpdatedState(
+        if (compositePlayheadUs == Long.MIN_VALUE) null else compositePlayheadUs / 1000L
+    )
     // Playback-loop emissions go through a non-snapping setter: routing them
     // through the scrub seek snaps ticks near clip edges back onto the edge,
     // which the loop then reads as an external seek and re-anchors to,
@@ -1103,6 +1109,25 @@ fun EditorVideoPreview(
                 }
             }
 
+            // Pace forward emission to the composite picture on scenes
+            // the surface cannot stand in for: the master clock otherwise
+            // races seconds ahead of the last published frame during
+            // slow renders (cold decodes at clip boundaries), so the
+            // player bar moved over a frozen preview. Clamping to 1s
+            // past the shown frame keeps bar and picture together; on
+            // publish the playhead catches up to the master clock in one
+            // step. Never moves backward (lastEmittedMs is the floor)
+            // and never engages before the first publish.
+            if (currentWantsComposite && !currentSurfaceCanRepresentScene &&
+                externalMs == lastEmittedMs && newPlayhead > lastEmittedMs
+            ) {
+                val publishedMs = currentCompositePlayheadMs
+                if (publishedMs != null) {
+                    val ceiling = maxOf(publishedMs + 1000L, lastEmittedMs)
+                    if (newPlayhead > ceiling) newPlayhead = ceiling
+                }
+            }
+
             // End-of-clip handling comes before any play re-assert:
             // kdroidfilter's play() at ENDED seeks to 0 and plays, and its
             // currentTime can also reset to 0 there, both of which would
@@ -1366,11 +1391,17 @@ fun EditorVideoPreview(
             else staticFilter?.translateY ?: defaultOf(KeyframeParams.TRANSFORM_TRANSLATE_Y)
         val rot = if (hasKF) (kfRot ?: staticFilter?.rotate ?: defaultOf(KeyframeParams.TRANSFORM_ROTATE))
             else staticFilter?.rotate ?: defaultOf(KeyframeParams.TRANSFORM_ROTATE)
-        return TransformValues(scale, tx, ty, rot)
+        return TransformValues(scale = scale, scaleY = staticFilter?.scaleY ?: scale, tx = tx, ty = ty, rot = rot)
     }
 
     val primaryDisplay = if (isInteracting && transformFilter != null) {
-        TransformValues(renderScale, renderTranslateX, renderTranslateY, renderRotate)
+        TransformValues(
+            scale = renderScale,
+            scaleY = transformFilter?.scaleY ?: renderScale,
+            tx = renderTranslateX,
+            ty = renderTranslateY,
+            rot = renderRotate,
+        )
     } else {
         clipDisplayValues(primaryVideo, primaryKfScale, primaryKfTx, primaryKfTy, primaryKfRot, hasPrimaryKF, primaryOwnTransform)
     }
@@ -1906,6 +1937,8 @@ fun EditorVideoPreview(
 
 private val PLAYBACK_LONG_EDGES = intArrayOf(1280, 854, 640, 426)
 private val PLAYBACK_PIXEL_CAPS = intArrayOf(1_048_576, 524_288, 262_144, 131_072)
+private const val PLAYBACK_MAX_LONG_EDGE = 1280
+private const val PLAYBACK_MAX_PIXELS = 1_048_576
 private const val PLAYBACK_STALE_FALLBACK_US = 1_000_000L
 private const val PAUSED_MAX_LONG_EDGE = 2560
 private val PAUSED_MAX_PIXELS = MAX_PREVIEW_PIXELS.toInt()
