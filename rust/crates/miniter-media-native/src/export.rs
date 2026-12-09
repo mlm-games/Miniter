@@ -39,7 +39,7 @@ use miniter_render_plan::validate::validate_frame_plan;
 use std::collections::HashMap;
 use std::fs::{File, create_dir_all};
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -636,6 +636,7 @@ fn parse_ass_cues(path: &Path, preserve_styles: bool) -> Result<Vec<SourceSubtit
 }
 
 struct ExportDecodeSession {
+    path: PathBuf,
     session: VideoDecodeSession,
     last_pts: i64,
     last_frame: Option<RgbaFrame>,
@@ -643,12 +644,22 @@ struct ExportDecodeSession {
 }
 
 struct ImageSession {
+    path: PathBuf,
     frame: RgbaFrame,
 }
 
 enum ExportSession {
     Video(ExportDecodeSession),
     Image(ImageSession),
+}
+
+impl ExportSession {
+    fn path(&self) -> &Path {
+        match self {
+            ExportSession::Video(entry) => &entry.path,
+            ExportSession::Image(entry) => &entry.path,
+        }
+    }
 }
 
 pub struct ExportDecodeCache {
@@ -668,6 +679,40 @@ impl ExportDecodeCache {
         }
     }
 
+    fn prune_to_plan(&mut self, root: &RenderNode) {
+        fn walk(node: &RenderNode, keep: &mut HashMap<ClipId, PathBuf>) {
+            match node {
+                RenderNode::VideoFrame {
+                    clip_id,
+                    source_path,
+                    ..
+                } => {
+                    keep.insert(*clip_id, PathBuf::from(source_path));
+                }
+                RenderNode::Stack(children) => {
+                    for child in children {
+                        walk(child, keep);
+                    }
+                }
+                RenderNode::TransitionBlend { bottom, top, .. } => {
+                    walk(bottom, keep);
+                    walk(top, keep);
+                }
+                RenderNode::Masked { source, .. } | RenderNode::Adjustment { source, .. } => {
+                    walk(source, keep)
+                }
+                _ => {}
+            }
+        }
+
+        let mut keep = HashMap::new();
+        walk(root, &mut keep);
+        self.sessions.retain(|clip_id, session| {
+            keep.get(clip_id)
+                .is_some_and(|path| session.path() == path.as_path())
+        });
+    }
+
     fn extract_frame(
         &mut self,
         clip_id: ClipId,
@@ -680,13 +725,17 @@ impl ExportDecodeCache {
                     .image_cache
                     .get_frame(path)
                     .map_err(|_e| DecodeError::NoVideoStream)?;
-                let entry = ImageSession { frame };
+                let entry = ImageSession {
+                    path: path.to_path_buf(),
+                    frame,
+                };
                 self.sessions.insert(clip_id, ExportSession::Image(entry));
             } else {
                 let mut session = VideoDecodeSession::open(path, self.hardware_acceleration)?;
                 let first_frame = session.next_frame()?;
                 let first_pts = first_frame.as_ref().map_or(0, |f| f.pts_us);
                 let entry = ExportDecodeSession {
+                    path: path.to_path_buf(),
                     session,
                     last_pts: first_pts,
                     last_frame: first_frame,
@@ -2284,10 +2333,7 @@ pub fn render_preview_frame(
     PREVIEW_DECODE_CACHE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let replace = match slot.as_ref() {
-            Some(state) => {
-                state.sources_key != sources_key
-                    || state.hardware_acceleration != hardware_acceleration
-            }
+            Some(state) => state.hardware_acceleration != hardware_acceleration,
             None => true,
         };
         if replace {
@@ -2300,6 +2346,14 @@ pub fn render_preview_frame(
         let state = slot.as_mut().ok_or_else(|| {
             ExportError::Internal("preview decode cache missing after install".to_string())
         })?;
+        if !replace {
+            // Keep decoders for clips still in the plan at the same path:
+            // replacing the whole cache on every source-set change made
+            // each clip boundary re-decode from cold (seconds at 2400p),
+            // freezing the preview frame across the boundary.
+            state.sources_key = sources_key;
+            state.decode_cache.prune_to_plan(&plan.root);
+        }
         render_node(
             &plan.root,
             width as usize,
