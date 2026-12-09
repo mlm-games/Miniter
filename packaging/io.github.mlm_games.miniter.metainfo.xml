@@ -23,6 +23,36 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.7" date="2026-12-09" type="stable">
+      <description>
+        <ul>
+          <li>preview: frame server playback, coarse seeks</li>
+          <li>preview: remove stray marker in VideoPreviewPanel</li>
+          <li>media: fix subject_segment wasm cfg placement</li>
+          <li>media: ML subject segmentation for SubjectBlur filter</li>
+          <li>preview: step lagging submits, skip bad grabs</li>
+          <li>preview: scale_y, properties search and layout fixes</li>
+          <li>preview: revert playhead pacing, adapt buffer size</li>
+          <li>filters: BackgroundBlur cutout variant</li>
+          <li>preview: pace playhead to published frame</li>
+          <li>fix: wasm_export apply_video_filters call sites</li>
+          <li>filters: Stabilize variant with per-sample offsets</li>
+          <li>preview: fall through to surface on long stalls</li>
+          <li>filters: Enhance auto grade variant</li>
+          <li>preview: draw surface into canvas rect</li>
+          <li>preview: publish slow renders, keep decoders warm</li>
+          <li>preview: play through stills without size flicker</li>
+          <li>audio: source-map miss is silence, never filesystem</li>
+          <li>preview: cross clip boundaries without parking</li>
+          <li>preview: hold playhead until master clock catches up</li>
+          <li>audio: realtime mixer peak tracking for meters</li>
+          <li>preview: hold playhead until master clock catches up</li>
+          <li>transform: transparent outside frame, no edge streaks</li>
+          <li>preview: live session for shaping, align glyphs, unhide composite text</li>
+          <li>edit: roll clip command for edit-point rolls</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.6" date="2026-12-09" type="stable">
       <description>
         <ul>

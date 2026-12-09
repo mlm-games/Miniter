@@ -1,0 +1,24 @@
+- preview: frame server playback, coarse seeks
+- preview: remove stray marker in VideoPreviewPanel
+- media: fix subject_segment wasm cfg placement
+- media: ML subject segmentation for SubjectBlur filter
+- preview: step lagging submits, skip bad grabs
+- preview: scale_y, properties search and layout fixes
+- preview: revert playhead pacing, adapt buffer size
+- filters: BackgroundBlur cutout variant
+- preview: pace playhead to published frame
+- fix: wasm_export apply_video_filters call sites
+- filters: Stabilize variant with per-sample offsets
+- preview: fall through to surface on long stalls
+- filters: Enhance auto grade variant
+- preview: draw surface into canvas rect
+- preview: publish slow renders, keep decoders warm
+- preview: play through stills without size flicker
+- audio: source-map miss is silence, never filesystem
+- preview: cross clip boundaries without parking
+- preview: hold playhead until master clock catches up
+- audio: realtime mixer peak tracking for meters
+- preview: hold playhead until master clock catches up
+- transform: transparent outside frame, no edge streaks
+- preview: live session for shaping, align glyphs, unhide composite text
+- edit: roll clip command for edit-point rolls
