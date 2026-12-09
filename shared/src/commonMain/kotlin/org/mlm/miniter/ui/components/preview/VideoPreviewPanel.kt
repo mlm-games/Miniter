@@ -98,7 +98,13 @@ private suspend fun seekToPosition(
     // the black end frame for a seek to 0 until play() is called, so a
     // paused scrub back to the start would stay black.
     val clampedSourceMs = sourceTimeMs.coerceIn(0L, durationMs)
-        .let { if (it == 0L && durationMs > 1L) 1L else it }
+        .let {
+            when {
+                it == 0L && durationMs > 1L -> 1L
+                it == durationMs && durationMs > 1L -> durationMs - 1L
+                else -> it
+            }
+        }
     val sliderTarget = (clampedSourceMs.toFloat() / durationMs * maxValue)
         .coerceIn(0f, maxValue)
     if (!sliderTarget.isNaN() && !sliderTarget.isInfinite()) {
@@ -735,9 +741,15 @@ fun EditorVideoPreview(
                         )
                     }
                 }
+                if (ticks > 5 && externalMs == lastEmittedMs &&
+                    expectedMs >= audioEndMs - 250L && !audioPlayerState.isPlaying &&
+                    !audioPlayerState.isLoading
+                ) {
+                    expectedMs = audioEndMs
+                }
                 val newPlayhead = expectedMs
 
-                if (ticks % 15 == 0 && newPlayhead in audioStartMs until audioEndMs &&
+                if (ticks % 15 == 0 && newPlayhead in audioStartMs until (audioEndMs - 300L) &&
                     !audioPlayerState.isPlaying
                 ) {
                     audioPlayerState.play()
@@ -837,14 +849,6 @@ fun EditorVideoPreview(
             } else {
                 (playerState.currentTime * 1000.0).toLong()
             }
-            // The seek-then-play at loop entry can be dropped by the player
-            // during prepare (play intent lost, clock frozen at the seek
-            // point); re-assert periodically while VM wants playback.
-            // (guarded near the clip end: play() at ENDED restarts from 0,
-            // which would loop playback instead of stopping there)
-            if (ticks % 15 == 0 && !playerState.isPlaying && lastEmittedMs < clipEndMs - 300L) {
-                playerState.play()
-            }
             val ac = audioClip
             var newPlayhead = when {
                 separateAudio && ac != null && masterSourceMs >= ac.sourceStartMs &&
@@ -888,6 +892,32 @@ fun EditorVideoPreview(
                         audioPlayerState.pause()
                     }
                 }
+            }
+
+            // End-of-clip handling comes before any play re-assert:
+            // kdroidfilter's play() at ENDED seeks to 0 and plays, and its
+            // currentTime can also reset to 0 there, both of which would
+            // loop playback back to the start instead of stopping.
+            val masterResetToStart = ticks > 5 && externalMs == lastEmittedMs &&
+                lastEmittedMs > clipEndMs - 1000L &&
+                if (separateAudio && ac != null) {
+                    masterSourceMs < ac.sourceStartMs
+                } else {
+                    masterSourceMs < primaryVideo.sourceStartMs
+                }
+            val masterEndedNearEnd = ticks > 5 && externalMs == lastEmittedMs &&
+                newPlayhead >= clipEndMs - 250L &&
+                !(if (separateAudio) audioPlayerState.isPlaying else playerState.isPlaying) &&
+                !(if (separateAudio) audioPlayerState.isLoading else playerState.isLoading)
+            if (masterResetToStart || masterEndedNearEnd) {
+                newPlayhead = clipEndMs
+            }
+
+            // The seek-then-play at loop entry can be dropped by the player
+            // during prepare (play intent lost, clock frozen at the seek
+            // point); re-assert periodically while VM wants playback.
+            if (newPlayhead < clipEndMs - 300L && ticks % 15 == 0 && !playerState.isPlaying) {
+                playerState.play()
             }
 
             // Video follows the audio master: correct only the video
