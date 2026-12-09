@@ -543,12 +543,8 @@ fun EditorVideoPreview(
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
     val currentCanPlayPrimary by rememberUpdatedState(canPlayPrimary)
-    var playbackSizeStep by remember { mutableIntStateOf(0) }
-    val currentWantsComposite by rememberUpdatedState(wantsComposite)
-    val currentSurfaceCanRepresentScene by rememberUpdatedState(surfaceCanRepresentScene)
-    val currentCompositePlayheadMs by rememberUpdatedState(
-        if (compositePlayheadUs == Long.MIN_VALUE) null else compositePlayheadUs / 1000L
-    )
+<    var steppedTargetUs by remember { mutableLongStateOf(0L) }
+    var steppedSince by remember { mutableStateOf(TimeSource.Monotonic.markNow()) }
     // Playback-loop emissions go through a non-snapping setter: routing them
     // through the scrub seek snaps ticks near clip edges back onto the edge,
     // which the loop then reads as an external seek and re-anchors to,
@@ -1109,25 +1105,6 @@ fun EditorVideoPreview(
                 }
             }
 
-            // Pace forward emission to the composite picture on scenes
-            // the surface cannot stand in for: the master clock otherwise
-            // races seconds ahead of the last published frame during
-            // slow renders (cold decodes at clip boundaries), so the
-            // player bar moved over a frozen preview. Clamping to 1s
-            // past the shown frame keeps bar and picture together; on
-            // publish the playhead catches up to the master clock in one
-            // step. Never moves backward (lastEmittedMs is the floor)
-            // and never engages before the first publish.
-            if (currentWantsComposite && !currentSurfaceCanRepresentScene &&
-                externalMs == lastEmittedMs && newPlayhead > lastEmittedMs
-            ) {
-                val publishedMs = currentCompositePlayheadMs
-                if (publishedMs != null) {
-                    val ceiling = maxOf(publishedMs + 1000L, lastEmittedMs)
-                    if (newPlayhead > ceiling) newPlayhead = ceiling
-                }
-            }
-
             // End-of-clip handling comes before any play re-assert:
             // kdroidfilter's play() at ENDED seeks to 0 and plays, and its
             // currentTime can also reset to 0 there, both of which would
@@ -1456,8 +1433,8 @@ fun EditorVideoPreview(
         choosePreviewSize(
             canvas = previewCanvas,
             viewport = previewViewport,
-            maxLongEdgePx = PLAYBACK_LONG_EDGES[playbackSizeStep],
-            maxPixels = PLAYBACK_PIXEL_CAPS[playbackSizeStep],
+            maxLongEdgePx = PLAYBACK_MAX_LONG_EDGE,
+            maxPixels = PLAYBACK_MAX_PIXELS,
         )
     } else {
         choosePreviewSize(
@@ -1523,54 +1500,41 @@ fun EditorVideoPreview(
             previewQueue.invalidate()
             return@LaunchedEffect
         }
+        // While lagging behind the playhead during playback, submit
+        // sequential timestamps just ahead of the last published frame
+        // instead of jumping to the newest playhead time each tick:
+        // every grab then decodes forward incrementally from the
+        // cache position and publishes in ~250ms steps,
+        // instead of one multi-second leap that leaves the picture
+        // frozen while the bar moves. Far-ahead targets (seeks) still
+        // submit directly.
+        val publishedUs = compositePlayheadUs
+        val lagUs = if (publishedUs == Long.MIN_VALUE) 0L else renderTimestampUs - publishedUs
+        val submitTimeUs = if (isPlaying && lagUs > 750_000L && lagUs <= 3_000_000L) {
+            if (steppedTargetUs <= publishedUs) {
+                steppedTargetUs = publishedUs + 250_000L
+                steppedSince = TimeSource.Monotonic.markNow()
+            } else if (steppedSince.elapsedNow().inWholeMilliseconds > 750L) {
+                // The grab at this timestamp keeps failing or is very
+                // slow; skip ahead instead of retrying it every tick.
+                steppedTargetUs += 250_000L
+                steppedSince = TimeSource.Monotonic.markNow()
+            }
+            minOf(renderTimestampUs, steppedTargetUs)
+        } else {
+            renderTimestampUs
+        }
         previewQueue.submit(
             CompositeRequest(
                 scene = scene ?: return@LaunchedEffect,
                 presentationEpoch = presentationEpoch,
-                timeUs = renderTimestampUs,
+                timeUs = submitTimeUs,
                 size = previewSize,
                 playing = isPlaying,
                 hardwareAcceleration = settings.hardwareAccelerationEnabled,
                 ignoreCropClipId = if (cropEditing) selectedClipId else null,
             )
         )
-    }
-
-    // While playing on the composite route, adapt the playback buffer
-    // size to the measured publish lag (step down when renders fall
-    // behind, back up when they recover; paused frames always render
-    // at full size). This is the preview-resolution lever other
-    // editors use: the playhead stays on the master clock and the
-    // picture drops to a smaller buffer instead of freezing.
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) {
-            playbackSizeStep = 0
-            return@LaunchedEffect
-        }
-        var lastStepChange = TimeSource.Monotonic.markNow()
-        var calmChecks = 0
-        while (isActive) {
-            delay(500)
-            val publishedUs = compositePlayheadUs
-            if (publishedUs != Long.MIN_VALUE) {
-                val lagUs = currentPlayheadMs * 1000L - publishedUs
-                val settled = lastStepChange.elapsedNow().inWholeMilliseconds >= 1500L
-                if (settled && lagUs > 750_000L && playbackSizeStep < PLAYBACK_LONG_EDGES.lastIndex) {
-                    playbackSizeStep++
-                    lastStepChange = TimeSource.Monotonic.markNow()
-                    calmChecks = 0
-                } else if (lagUs < 200_000L) {
-                    calmChecks++
-                    if (settled && calmChecks >= 4 && playbackSizeStep > 0) {
-                        playbackSizeStep--
-                        lastStepChange = TimeSource.Monotonic.markNow()
-                        calmChecks = 0
-                    }
-                } else {
-                    calmChecks = 0
-                }
-            }
-        }
     }
 
     val compositeBitmap = remember(compositeFrame) { compositeFrame?.toImageBitmap() }
@@ -1935,8 +1899,7 @@ fun EditorVideoPreview(
     }
 }
 
-private val PLAYBACK_LONG_EDGES = intArrayOf(1280, 854, 640, 426)
-private val PLAYBACK_PIXEL_CAPS = intArrayOf(1_048_576, 524_288, 262_144, 131_072)
+<
 private const val PLAYBACK_MAX_LONG_EDGE = 1280
 private const val PLAYBACK_MAX_PIXELS = 1_048_576
 private const val PLAYBACK_STALE_FALLBACK_US = 1_000_000L
