@@ -513,9 +513,10 @@ fn extension_hint_from_path(path: &str) -> Option<&str> {
 
 fn collect_scheduled_audio(project: &Project, config: MixConfig) -> Vec<ScheduledAudioClip> {
     let mut scheduled = Vec::new();
+    let any_solo = project.timeline.tracks.iter().any(|t| t.solo);
 
     for track in &project.timeline.tracks {
-        if track.muted {
+        if track.muted || (any_solo && !track.solo) {
             continue;
         }
 
@@ -881,6 +882,33 @@ mod tests {
         assert!(peak > 0.1, "source-map tone rendered, peak {peak}");
         let tail = mixer.render_window(48_000, 100);
         assert!(tail.iter().all(|s| *s == 0.0), "past the clip is silence");
+    }
+
+    #[test]
+    fn solo_track_is_the_only_audible_one() {
+        let dir = std::env::temp_dir().join("miniter-solo-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        write_tone(&path, 440.0, 1);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut map = HashMap::new();
+        map.insert("tone.wav".to_string(), bytes);
+        let mut project = Project::new("test");
+        let mut a1 = Track::new(TrackKind::Audio, "A1");
+        a1.insert_clip(audio_clip("tone.wav", 0, 1_000_000)).unwrap();
+        let mut a2 = Track::new(TrackKind::Audio, "A2");
+        a2.solo = true;
+        a2.insert_clip(audio_clip("tone.wav", 0, 1_000_000)).unwrap();
+        project.timeline.tracks.push(a1);
+        project.timeline.tracks.push(a2);
+        let mixed = mix_project_audio_with_source_map(
+            &project,
+            MixConfig { sample_rate: 48_000, channels: 1 },
+            &map,
+        )
+        .unwrap();
+        let peak = mixed.samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.1 && peak < 0.3, "only the solo track sounds, peak {peak}");
     }
 
     fn project_with(clips: Vec<Clip>) -> Project {
