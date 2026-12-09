@@ -1520,6 +1520,17 @@ pub(crate) fn apply_video_filters(
     let h = height;
     for filter in filter_list {
         match filter {
+            VideoFilter::Enhance {
+                brightness,
+                contrast,
+                saturation,
+                sharpness,
+            } => {
+                filters::adjust_brightness(pixels, *brightness);
+                filters::adjust_contrast(pixels, *contrast);
+                filters::adjust_saturation(pixels, *saturation);
+                filters::sharpen_rgba(pixels, w, h, *sharpness);
+            }
             VideoFilter::Brightness { value } => filters::adjust_brightness(pixels, *value),
             VideoFilter::Contrast { value } => filters::adjust_contrast(pixels, *value),
             VideoFilter::Saturation { value } => filters::adjust_saturation(pixels, *value),

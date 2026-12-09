@@ -379,6 +379,18 @@ fn filter_param_mut<'a>(filter: &'a mut VideoFilter, suffix: &str) -> Option<&'a
             "crop_bottom" => Some(bottom),
             _ => None,
         },
+        VideoFilter::Enhance {
+            brightness,
+            contrast,
+            saturation,
+            sharpness,
+        } => match suffix {
+            "enhance_brightness" => Some(brightness),
+            "enhance_contrast" => Some(contrast),
+            "enhance_saturation" => Some(saturation),
+            "enhance_sharpness" => Some(sharpness),
+            _ => None,
+        },
         VideoFilter::CanvasBackground { blur_radius, .. } => {
             (suffix == "canvas_blur").then_some(blur_radius)
         }

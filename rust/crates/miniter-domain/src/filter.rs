@@ -217,6 +217,19 @@ pub enum VideoFilter {
         #[serde(default = "default_vignette_softness")]
         softness: f32,
     },
+    /// One-click auto enhance: exposure lift, contrast and saturation
+    /// stretch, plus a touch of sharpening. Params use the same units as
+    /// the standalone Brightness/Contrast/Saturation/Sharpen filters.
+    Enhance {
+        #[serde(default)]
+        brightness: f32,
+        #[serde(default = "default_grade_unity")]
+        contrast: f32,
+        #[serde(default = "default_grade_unity")]
+        saturation: f32,
+        #[serde(default)]
+        sharpness: f32,
+    },
     Opacity {
         value: f32,
     },
