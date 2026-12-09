@@ -731,6 +731,23 @@ fun EditorVideoPreview(
                     lastEmittedMs
                 }
                 val externalMs = currentPlayheadMs
+                // Startup grace (see the main loop): ignore the master's
+                // stale pre-seek position instead of jumping backward.
+                if (!audioPlayerState.isPlaying && externalMs == lastEmittedMs &&
+                    kotlin.math.abs(expectedMs - lastEmittedMs) > 250L
+                ) {
+                    expectedMs = lastEmittedMs
+                    if (ticks % 15 == 0 && !audioPlayerState.isLoading) {
+                        seekToPosition(
+                            audioPlayerState,
+                            audioC.sourceStartMs + ((lastEmittedMs - audioStartMs) * safeSpeed).toLong(),
+                            audioFileDurationMs,
+                            999f,
+                            0,
+                        )
+                        audioPlayerState.play()
+                    }
+                }
                 if (ticks > 5 && externalMs != lastEmittedMs && kotlin.math.abs(externalMs - expectedMs) > 250L) {
                     // Scrubbed externally during playback: re-anchor the loop
                     // and seek the audio player to the new position.
@@ -868,6 +885,24 @@ fun EditorVideoPreview(
             }
 
             val externalMs = currentPlayheadMs
+            // Startup grace: right after the entry seek the master player
+            // may still report its pre-seek position (0) while it is not
+            // playing yet, which must not drag the playhead backward. Hold
+            // the emitted position and reseek the audio master to it until
+            // the master clock is running near the seek target.
+            val masterPlaying = if (separateAudio) audioPlayerState.isPlaying else playerState.isPlaying
+            if (!masterPlaying && externalMs == lastEmittedMs &&
+                kotlin.math.abs(newPlayhead - lastEmittedMs) > 250L
+            ) {
+                newPlayhead = lastEmittedMs
+                if (separateAudio && ac != null && ticks % 15 == 0 && !audioPlayerState.isLoading) {
+                    val acSpeed2 = ac.speed.takeIf { it > 0.01f } ?: 1f
+                    val expectedAudioSourceMs = ac.sourceStartMs +
+                        ((lastEmittedMs - ac.startMs) * acSpeed2).toLong()
+                    seekToPosition(audioPlayerState, expectedAudioSourceMs, audioFileDurationMs, 999f, 0)
+                    audioPlayerState.play()
+                }
+            }
             if (ticks > 5 && externalMs != lastEmittedMs && kotlin.math.abs(externalMs - newPlayhead) > 250L) {
                 // Scrubbed externally during playback: re-anchor the loop
                 // and seek the players to the new position instead of
@@ -923,6 +958,12 @@ fun EditorVideoPreview(
             // point); re-assert periodically while VM wants playback.
             if (newPlayhead < clipEndMs - 300L && ticks % 15 == 0 && !playerState.isPlaying) {
                 playerState.play()
+            }
+            if (separateAudio && ac != null && ticks % 15 == 0 &&
+                !audioPlayerState.isPlaying && !audioPlayerState.isLoading &&
+                newPlayhead in ac.startMs until (ac.startMs + ac.durationMs - 300L)
+            ) {
+                audioPlayerState.play()
             }
 
             // Video follows the audio master: correct only the video
