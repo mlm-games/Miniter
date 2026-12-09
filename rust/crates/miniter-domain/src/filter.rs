@@ -255,6 +255,17 @@ pub enum VideoFilter {
         #[serde(default = "default_bg_blur_radius")]
         radius: f32,
     },
+    /// ML subject cutout blur: a salient-subject segmentation mask keeps
+    /// the subject sharp while the background is blurred by `radius`
+    /// pixels. Needs a registered segmentation model (media-native
+    /// `register_subject_model`); without one frames render unchanged.
+    /// `feather` (0..1) softens the mask edge.
+    SubjectBlur {
+        #[serde(default = "default_subject_blur_radius")]
+        radius: f32,
+        #[serde(default = "default_subject_blur_feather")]
+        feather: f32,
+    },
     Opacity {
         value: f32,
     },
@@ -278,6 +289,14 @@ fn default_stabilize_smoothness() -> f32 {
 
 fn default_bg_blur_radius() -> f32 {
     12.0
+}
+
+fn default_subject_blur_radius() -> f32 {
+    18.0
+}
+
+fn default_subject_blur_feather() -> f32 {
+    0.35
 }
 
 fn default_canvas_color() -> String {
