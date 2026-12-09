@@ -949,8 +949,20 @@ fun EditorVideoPreview(
                 newPlayhead >= clipEndMs - 250L &&
                 !(if (separateAudio) audioPlayerState.isPlaying else playerState.isPlaying) &&
                 !(if (separateAudio) audioPlayerState.isLoading else playerState.isLoading)
+            // Audio master dropped play just before its clip's end (the
+            // re-assert below is guarded away there): stepping the
+            // playhead onto the clip end lets composition switch to the
+            // next audio clip and this effect relaunch onto it, instead
+            // of freezing forever 90ms short of the boundary.
+            val acEndMs = ac?.let { it.startMs + it.durationMs }
+            val audioClipEnded = separateAudio && acEndMs != null && ticks > 5 &&
+                externalMs == lastEmittedMs && !audioPlayerState.isPlaying &&
+                !audioPlayerState.isLoading &&
+                newPlayhead >= acEndMs - 250L && newPlayhead < acEndMs
             if (masterResetToStart || masterEndedNearEnd) {
                 newPlayhead = clipEndMs
+            } else if (audioClipEnded) {
+                newPlayhead = acEndMs!!
             }
 
             // The seek-then-play at loop entry can be dropped by the player
