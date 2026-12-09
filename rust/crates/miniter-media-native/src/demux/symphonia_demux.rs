@@ -264,7 +264,7 @@ impl Demuxer for SymphoniaDemuxer {
         let time = Time::try_from_secs_f64(seconds).unwrap_or_default();
         self.format
             .seek(
-                SeekMode::Accurate,
+                SeekMode::Coarse,
                 SeekTo::Time {
                     time,
                     track_id: Some(self.track_id),
@@ -284,7 +284,7 @@ impl Demuxer for SymphoniaDemuxer {
             .unwrap_or_default();
         self.format
             .seek(
-                SeekMode::Accurate,
+                SeekMode::Coarse,
                 SeekTo::Time {
                     time,
                     track_id: Some(self.track_id),

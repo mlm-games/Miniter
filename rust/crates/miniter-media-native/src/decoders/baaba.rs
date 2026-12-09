@@ -79,6 +79,11 @@ pub struct BaabaBackend {
     frame_buffer: VecDeque<RgbaFrame>,
     flushed: bool,
     reorder_depth: usize,
+    skip_before_pts_us: i64,
+    #[cfg(not(target_arch = "wasm32"))]
+    skipped_predecessor: Option<BaabaFrame>,
+    #[cfg(target_arch = "wasm32")]
+    skipped_predecessor: Option<PendingFrame>,
     /// VP9 carries its colour in the stream, not in a container description
     /// the hardware decoder is handed, so it is read from the first keyframe.
     inband_vp9: bool,
@@ -173,6 +178,8 @@ impl BaabaBackend {
             frame_buffer: VecDeque::new(),
             flushed: false,
             reorder_depth,
+            skip_before_pts_us: i64::MIN,
+            skipped_predecessor: None,
             inband_vp9: mime == "video/vp9",
             sniffed_color: None,
             #[cfg(target_arch = "wasm32")]
@@ -187,8 +194,17 @@ impl BaabaBackend {
         loop {
             match self.output.try_frame() {
                 Ok(Some(frame)) => {
-                    self.frame_buffer
-                        .push_back(convert_baaba_frame(frame, self.sniffed_color)?);
+                    let ts_us = frame.timestamp.as_micros().min(i64::MAX as u128) as i64;
+                    if ts_us >= self.skip_before_pts_us {
+                        if let Some(prev) = self.skipped_predecessor.take() {
+                            self.frame_buffer
+                                .push_back(convert_baaba_frame(prev, self.sniffed_color)?);
+                        }
+                        self.frame_buffer
+                            .push_back(convert_baaba_frame(frame, self.sniffed_color)?);
+                    } else {
+                        self.skipped_predecessor = Some(frame);
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -204,8 +220,25 @@ impl BaabaBackend {
             &mut self.copy_rx,
             &mut self.frame_buffer,
             self.sniffed_color,
+            self.skip_before_pts_us,
+            &mut self.skipped_predecessor,
         )?;
 
+        Ok(())
+    }
+
+    fn flush_skipped_predecessor(&mut self) -> Result<(), DecodeBackendError> {
+        if self.frame_buffer.is_empty()
+            && let Some(prev) = self.skipped_predecessor.take()
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.frame_buffer
+                .push_back(convert_baaba_frame(prev, self.sniffed_color)?);
+            #[cfg(target_arch = "wasm32")]
+            if let Some(converted) = convert_pending_frame(prev, self.sniffed_color)? {
+                self.frame_buffer.push_back(converted);
+            }
+        }
         Ok(())
     }
 
@@ -427,6 +460,8 @@ fn drain_raw_frames(
     copy_rx: &mut tokio::sync::mpsc::UnboundedReceiver<PendingFrame>,
     frame_buffer: &mut VecDeque<RgbaFrame>,
     color: Option<ColorInfo>,
+    skip_before_pts_us: i64,
+    predecessor: &mut Option<PendingFrame>,
 ) -> Result<(), DecodeBackendError> {
     while let Some(raw_frame) = output
         .try_frame_raw()
@@ -468,6 +503,28 @@ fn drain_raw_frames(
     }
 
     while let Ok(pending) = copy_rx.try_recv() {
+        if pending.pts_us < skip_before_pts_us {
+            *predecessor = Some(pending);
+            continue;
+        }
+        if let Some(prev) = predecessor.take()
+            && let Some(converted) = convert_pending_frame(prev, color)?
+        {
+            frame_buffer.push_back(converted);
+        }
+        if let Some(converted) = convert_pending_frame(pending, color)? {
+            frame_buffer.push_back(converted);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn convert_pending_frame(
+    pending: PendingFrame,
+    color: Option<ColorInfo>,
+) -> Result<Option<RgbaFrame>, DecodeBackendError> {
         let expected_size = match pending.format {
             PixelFormat::Yuv420p | PixelFormat::Nv12 => {
                 (pending.width as usize) * (pending.height as usize)
@@ -487,7 +544,7 @@ fn drain_raw_frames(
                 pending.data.len(),
                 expected_size,
             );
-            continue;
+            return Ok(None);
         }
         let mut data = pending.data;
         data.truncate(expected_size);
@@ -498,10 +555,7 @@ fn drain_raw_frames(
             color: None,
             planes: VideoPlanes::Cpu(data),
         };
-        frame_buffer.push_back(convert_baaba_frame(baaba_frame, color)?);
-    }
-
-    Ok(())
+        Ok(Some(convert_baaba_frame(baaba_frame, color)?))
 }
 
 impl VideoDecoderBackend for BaabaBackend {
@@ -561,12 +615,14 @@ impl VideoDecoderBackend for BaabaBackend {
         #[cfg(target_arch = "wasm32")]
         {
             self.drain_available()?;
+            self.flush_skipped_predecessor()?;
             return Ok(self.frame_buffer.pop_front());
         }
 
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.flushed && self.pending.is_empty() {
+                self.flush_skipped_predecessor()?;
                 return Ok(self.frame_buffer.pop_front());
             }
             self.flushed = true;
@@ -574,11 +630,18 @@ impl VideoDecoderBackend for BaabaBackend {
                 .block_on(self.input.flush())
                 .map_err(|e| DecodeBackendError::Other(format!("baaba flush error: {e:?}")))?;
             self.drain_available()?;
+            self.flush_skipped_predecessor()?;
             Ok(self.frame_buffer.pop_front())
         }
     }
 
+    fn set_skip_before_pts_us(&mut self, pts_us: i64) {
+        self.skip_before_pts_us = pts_us;
+    }
+
     fn reset(&mut self) {
+        self.skip_before_pts_us = i64::MIN;
+        self.skipped_predecessor = None;
         self.frame_buffer.clear();
         self.pending.clear();
         self.pending_bytes = 0;

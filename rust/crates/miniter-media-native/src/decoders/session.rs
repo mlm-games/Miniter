@@ -137,6 +137,10 @@ impl VideoDecodeSession {
         self.finished
     }
 
+    pub fn set_skip_before_pts_us(&mut self, pts_us: i64) {
+        self.backend.set_skip_before_pts_us(pts_us);
+    }
+
     /// Reset the stream to the beginning.
     pub fn reset(&mut self) -> Result<(), DecodeError> {
         self.finished = false;

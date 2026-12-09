@@ -31,6 +31,8 @@ pub struct HybridBackend {
     emitted: BTreeSet<i64>,
     /// The fallback happened past the replay bound: skip samples until the next restart point.
     sw_waiting_for_sync: bool,
+    skip_before_pts_us: i64,
+    replay_ready: VecDeque<crate::RgbaFrame>,
 }
 
 impl HybridBackend {
@@ -43,6 +45,8 @@ impl HybridBackend {
             log_bytes: 0,
             emitted: BTreeSet::new(),
             sw_waiting_for_sync: false,
+            skip_before_pts_us: i64::MIN,
+            replay_ready: VecDeque::new(),
         }
     }
 
@@ -73,18 +77,16 @@ impl HybridBackend {
         self.emitted.insert(frame.pts_us);
     }
 
-    /// Replace the hardware decoder with a software one and replay the log through it,
-    /// returning the newest picture the hardware had not returned yet.
-    fn fall_back(
-        &mut self,
-        error: DecodeBackendError,
-    ) -> Result<Option<crate::RgbaFrame>, DecodeBackendError> {
+    /// Replace the hardware decoder with a software one and replay the log through it;
+    /// replayed pictures the hardware had not returned queue in `replay_ready`.
+    fn fall_back(&mut self, error: DecodeBackendError) -> Result<(), DecodeBackendError> {
         let Some(make) = self.make_sw.take() else {
             return Err(error);
         };
         let mut sw = make().map_err(|e| {
             DecodeBackendError::Other(format!("software decoder after a hardware failure: {e}"))
         })?;
+        sw.set_skip_before_pts_us(self.skip_before_pts_us);
         let replayable = self.log.is_some();
         if replayable {
             log::warn!("hardware decoder failed mid-stream ({error}); continuing in software");
@@ -96,13 +98,13 @@ impl HybridBackend {
                  continuing in software from the next sync sample"
             );
         }
-        let mut newest = None;
+        let mut replayed: VecDeque<crate::RgbaFrame> = VecDeque::new();
         if let Some(log) = self.log.take() {
             for (data, pts_us, is_sync) in log {
                 match sw.decode_frame(&data, pts_us, is_sync) {
                     Ok(Some(frame)) => {
                         if !self.emitted.contains(&frame.pts_us) {
-                            newest = Some(frame);
+                            replayed.push_back(frame);
                         }
                     }
                     Ok(None) => {}
@@ -113,10 +115,14 @@ impl HybridBackend {
                 }
             }
         }
+        for frame in &replayed {
+            self.note_emitted(frame);
+        }
+        self.replay_ready.extend(replayed);
         self.hw = None;
         self.sw = Some(sw);
         self.sw_waiting_for_sync = !replayable;
-        if replayable { Ok(newest) } else { Err(error) }
+        if replayable { Ok(()) } else { Err(error) }
     }
 }
 
@@ -145,10 +151,16 @@ impl VideoDecoderBackend for HybridBackend {
                 }
                 self.sw_waiting_for_sync = false;
             }
-            let Some(sw) = self.sw.as_mut() else {
+            let Some(mut sw) = self.sw.take() else {
                 return Ok(None);
             };
-            return sw.decode_frame(data, pts_us, is_sync);
+            let out = sw.decode_frame(data, pts_us, is_sync);
+            self.sw = Some(sw);
+            let produced = out?;
+            if let Some(frame) = produced {
+                self.replay_ready.push_back(frame);
+            }
+            return Ok(self.replay_ready.pop_front());
         }
         self.record(data, pts_us, is_sync);
         let Some(hw) = self.hw.as_mut() else {
@@ -164,7 +176,8 @@ impl VideoDecoderBackend for HybridBackend {
             }
             Err(e) => {
                 crate::hw_stats::note_decode_fallback();
-                self.fall_back(e)
+                self.fall_back(e)?;
+                Ok(self.replay_ready.pop_front())
             }
         }
     }
@@ -173,8 +186,15 @@ impl VideoDecoderBackend for HybridBackend {
         if self.sw_waiting_for_sync {
             return Ok(None);
         }
-        if let Some(sw) = self.sw.as_mut() {
-            return sw.finish();
+        if self.sw.is_some() {
+            let mut sw = self.sw.take().expect("sw checked above");
+            let out = sw.finish();
+            self.sw = Some(sw);
+            let produced = out?;
+            if let Some(frame) = produced {
+                self.replay_ready.push_back(frame);
+            }
+            return Ok(self.replay_ready.pop_front());
         }
         let Some(hw) = self.hw.as_mut() else {
             return Ok(None);
@@ -188,14 +208,33 @@ impl VideoDecoderBackend for HybridBackend {
                 Ok(frame)
             }
             Err(e) => {
-                let replayed = self.fall_back(e)?;
-                let tail = self.sw.as_mut().and_then(|sw| sw.finish().ok().flatten());
-                Ok(tail.or(replayed))
+                self.fall_back(e)?;
+                if self.sw.is_some() {
+                    let mut sw = self.sw.take().expect("sw created by fall_back");
+                    let out = sw.finish();
+                    self.sw = Some(sw);
+                    if let Ok(Some(frame)) = out {
+                        self.replay_ready.push_back(frame);
+                    }
+                }
+                Ok(self.replay_ready.pop_front())
             }
         }
     }
 
+    fn set_skip_before_pts_us(&mut self, pts_us: i64) {
+        self.skip_before_pts_us = pts_us;
+        if let Some(hw) = self.hw.as_mut() {
+            hw.set_skip_before_pts_us(pts_us);
+        }
+        if let Some(sw) = self.sw.as_mut() {
+            sw.set_skip_before_pts_us(pts_us);
+        }
+    }
+
     fn reset(&mut self) {
+        self.replay_ready.clear();
+        self.skip_before_pts_us = i64::MIN;
         if let Some(hw) = self.hw.as_mut() {
             hw.reset();
         }

@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
+import kotlin.math.roundToLong
 import io.github.kdroidfilter.composemediaplayer.InitialPlayerState
 import io.github.kdroidfilter.composemediaplayer.VideoPlayerSurface
 import io.github.kdroidfilter.composemediaplayer.rememberVideoPlayerState
@@ -460,6 +462,10 @@ fun EditorVideoPreview(
     var playerReady by remember { mutableStateOf(false) }
     var compositeFrame by remember { mutableStateOf<ImageData?>(null) }
     var compositePlayheadUs by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    var prerollPending by remember { mutableStateOf(false) }
+    var wasPlaying by remember { mutableStateOf(false) }
+    var prefetchLead by remember { mutableLongStateOf(1L) }
+    var prefetchStride by remember { mutableLongStateOf(1L) }
     var previewFailure by remember { mutableStateOf<String?>(null) }
     var audioFileDurationMs by remember { mutableLongStateOf(0L) }
     var lastLoadedAudioPath by remember { mutableStateOf<String?>(null) }
@@ -543,8 +549,7 @@ fun EditorVideoPreview(
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
     val currentCanPlayPrimary by rememberUpdatedState(canPlayPrimary)
-    var steppedTargetUs by remember { mutableLongStateOf(0L) }
-    var steppedSince by remember { mutableStateOf(TimeSource.Monotonic.markNow()) }
+
     // Playback-loop emissions go through a non-snapping setter: routing them
     // through the scrub seek snaps ticks near clip edges back onto the edge,
     // which the loop then reads as an external seek and re-anchors to,
@@ -553,6 +558,17 @@ fun EditorVideoPreview(
     val playbackEmit by rememberUpdatedState(onPlaybackPlayhead ?: onPlayheadChange)
     val currentAutoKeyframeEnabled by rememberUpdatedState(autoKeyframeEnabled)
     val currentOnSetKeyframe by rememberUpdatedState(onSetKeyframe)
+    val previewFrameStepUs = remember(snapshot?.exportProfile?.fps) {
+        val fps = snapshot?.exportProfile?.fps ?: 30.0
+        if (fps in 1.0..240.0) (1_000_000.0 / fps).roundToLong().coerceAtLeast(1L) else 33_333L
+    }
+    val previewScope = rememberCoroutineScope()
+    val previewQueue = remember {
+        CompositePreviewQueue(previewScope, ExistingRustCompositeBackend())
+    }
+    DisposableEffect(previewQueue) {
+        onDispose { previewScope.launch { previewQueue.closeAndJoin() } }
+    }
 
     fun syncVisualTransform() {
         if (onVisualTransformChange != null && (visualScale != defaultOf(KeyframeParams.TRANSFORM_SCALE) || visualTranslateX != defaultOf(KeyframeParams.TRANSFORM_TRANSLATE_X) || visualTranslateY != defaultOf(KeyframeParams.TRANSFORM_TRANSLATE_Y))) {
@@ -686,6 +702,13 @@ fun EditorVideoPreview(
             }
     }
 
+    LaunchedEffect(isPlaying, wantsComposite) {
+        if (isPlaying && !wasPlaying) {
+            prerollPending = wantsComposite
+        }
+        wasPlaying = isPlaying
+    }
+
     LaunchedEffect(
         isPlaying,
         primaryVideo?.id,
@@ -709,6 +732,7 @@ fun EditorVideoPreview(
         }
 
         if (primaryVideo == null) {
+            prerollPending = false
             playerState.pause()
             val audioC = audioClip
             if (audioC == null) {
@@ -928,7 +952,6 @@ fun EditorVideoPreview(
 
         if (hasTimedSurface) {
             seekToPosition(playerState, sourceTimeMs, fullFileDurationMs, 999f, 100)
-            playerState.play()
         } else if (primaryIsStill && currentCanPlayPrimary) {
             // No seek exists for a still, but the surface only prepares
             // and shows its frame once play is requested; the wall clock
@@ -938,17 +961,37 @@ fun EditorVideoPreview(
             playerState.pause()
         }
 
-        if (!singlePlayerAudio && audioSourcePath != null && canPlayAudio && audioStartMs != null && audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L) {
-            if (playheadMs in audioStartMs until audioEndMs) {
-                val audioOffset = playheadMs - audioStartMs
-                val audioSourceTimeMs = audioSourceStartMs + (audioOffset * audioSpeed).toLong()
-                seekToPosition(audioPlayerState, audioSourceTimeMs, audioFileDurationMs, 999f, 100)
-                audioPlayerState.play()
-            } else {
-                audioPlayerState.pause()
-            }
+        val audioSeeked = !singlePlayerAudio && audioSourcePath != null && canPlayAudio &&
+            audioStartMs != null && audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L &&
+            playheadMs >= audioStartMs && playheadMs < audioEndMs
+        if (audioSeeked) {
+            val audioOffset = playheadMs - audioStartMs!!
+            val audioSourceTimeMs = audioSourceStartMs + (audioOffset * audioSpeed).toLong()
+            seekToPosition(audioPlayerState, audioSourceTimeMs, audioFileDurationMs, 999f, 100)
         } else {
             audioPlayerState.pause()
+        }
+
+        if (prerollPending && wantsComposite) {
+            prerollPending = false
+            val dueUs = (playheadMs * 1000L / previewFrameStepUs) * previewFrameStepUs
+            val started = TimeSource.Monotonic.markNow()
+            while (isActive && started.elapsedNow().inWholeMilliseconds < 500L &&
+                !previewQueue.hasFrames(
+                    dueUs + prefetchLead * previewFrameStepUs,
+                    previewFrameStepUs * prefetchStride,
+                    6,
+                )
+            ) {
+                delay(25)
+            }
+        }
+
+        if (hasTimedSurface) {
+            playerState.play()
+        }
+        if (audioSeeked) {
+            audioPlayerState.play()
         }
 
         var lastEmittedMs = playheadMs
@@ -1452,13 +1495,6 @@ fun EditorVideoPreview(
         )
     }
 
-    val previewScope = rememberCoroutineScope()
-    val previewQueue = remember {
-        CompositePreviewQueue(previewScope, ExistingRustCompositeBackend())
-    }
-    DisposableEffect(previewQueue) {
-        onDispose { previewScope.launch { previewQueue.closeAndJoin() } }
-    }
     val composited by previewQueue.frame.collectAsState()
     val previewError by previewQueue.error.collectAsState()
     LaunchedEffect(previewError) {
@@ -1506,41 +1542,53 @@ fun EditorVideoPreview(
             previewQueue.invalidate()
             return@LaunchedEffect
         }
-        // While lagging behind the playhead during playback, submit
-        // sequential timestamps just ahead of the last published frame
-        // instead of jumping to the newest playhead time each tick:
-        // every grab then decodes forward incrementally from the
-        // cache position and publishes in ~250ms steps,
-        // instead of one multi-second leap that leaves the picture
-        // frozen while the bar moves. Far-ahead targets (seeks) still
-        // submit directly.
-        val publishedUs = compositePlayheadUs
-        val lagUs = if (publishedUs == Long.MIN_VALUE) 0L else renderTimestampUs - publishedUs
-        val submitTimeUs = if (isPlaying && lagUs > 750_000L && lagUs <= 3_000_000L) {
-            if (steppedTargetUs <= publishedUs) {
-                steppedTargetUs = publishedUs + 250_000L
-                steppedSince = TimeSource.Monotonic.markNow()
-            } else if (steppedSince.elapsedNow().inWholeMilliseconds > 750L) {
-                // The grab at this timestamp keeps failing or is very
-                // slow; skip ahead instead of retrying it every tick.
-                steppedTargetUs += 250_000L
-                steppedSince = TimeSource.Monotonic.markNow()
-            }
-            minOf(renderTimestampUs, steppedTargetUs)
+        val currentScene = scene ?: return@LaunchedEffect
+        val dueUs = if (isPlaying) {
+            (renderTimestampUs / previewFrameStepUs) * previewFrameStepUs
         } else {
             renderTimestampUs
         }
         previewQueue.submit(
             CompositeRequest(
-                scene = scene ?: return@LaunchedEffect,
+                scene = currentScene,
                 presentationEpoch = presentationEpoch,
-                timeUs = submitTimeUs,
+                timeUs = dueUs,
                 size = previewSize,
                 playing = isPlaying,
                 hardwareAcceleration = settings.hardwareAccelerationEnabled,
                 ignoreCropClipId = if (cropEditing) selectedClipId else null,
             )
         )
+        if (isPlaying) {
+            val fps = snapshot?.exportProfile?.fps?.takeIf { it > 0.0 } ?: 30.0
+            val framesPerJob = previewQueue.renderCostSeconds.value * fps
+            val load = framesPerJob * 1.15
+            val lead = if (load <= 1.0) 1L else ceil(framesPerJob).toLong()
+            val stride = if (load <= 1.0) 1L else ceil(load).toLong()
+            prefetchLead = lead
+            prefetchStride = stride
+            val timelineEndUs = snapshot?.timeline?.tracks
+                ?.flatMap { it.clips }
+                ?.maxOfOrNull { it.timelineStartUs + it.timelineDurationUs } ?: dueUs
+            val horizonUs = dueUs + 1_000_000L
+            val prefetch = (0 until 14).mapNotNull { i ->
+                val t = dueUs + (lead + i * stride) * previewFrameStepUs
+                if (t > timelineEndUs || t > horizonUs) {
+                    null
+                } else {
+                    CompositeRequest(
+                        scene = currentScene,
+                        presentationEpoch = presentationEpoch,
+                        timeUs = t,
+                        size = previewSize,
+                        playing = true,
+                        hardwareAcceleration = settings.hardwareAccelerationEnabled,
+                        ignoreCropClipId = if (cropEditing) selectedClipId else null,
+                    )
+                }
+            }
+            previewQueue.submitPrefetch(prefetch)
+        }
     }
 
     val compositeBitmap = remember(compositeFrame) { compositeFrame?.toImageBitmap() }

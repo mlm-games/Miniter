@@ -3,15 +3,21 @@ package org.mlm.miniter.preview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import org.mlm.miniter.engine.ImageData
 import org.mlm.miniter.engine.PlatformFrameGrabber
 import kotlinx.coroutines.Dispatchers
+import kotlin.time.TimeSource
 
 /** Which scene a frame belongs to: a session, and a revision within it. */
 data class SceneVersion(
@@ -119,24 +125,24 @@ class ExistingRustCompositeBackend : CompositeBackend {
     }
 }
 
+private data class FrameCacheKey(
+    val identity: FrameIdentity,
+    val timeUs: Long,
+)
+
 /**
- * One worker, at most one render in flight and one pending wake-up.
+ * One worker renders, in priority order: the frame due now first, then the
+ * frames playback will need next. Finished frames land in a bounded cache
+ * keyed by (identity, time); the shown frame is the newest cached frame at
+ * or before the newest submitted time, so prefetched frames appear exactly
+ * when the playhead reaches them and the last shown frame is held while the
+ * due frame renders. Queued work whose identity is no longer current, or
+ * far behind/ahead of the playhead, is dropped without rendering.
  *
- * The two jobs the old preview loop conflated are separated here:
- * publication decides whether a finished frame may be shown (an old scene,
- * viewport or seek must never reach the screen), while the worker runs the
- * render to completion, because a synchronous native render cannot be
- * interrupted by a coroutine timeout.
- *
- * Acceptance rules, per [submit]'s caller state:
- * - paused or scrubbing: only the newest request may publish;
- * - playing: every completed render whose identity is still current
- *   publishes, in submission order. Lag behind the newest submitted time
- *   is bounded by the serial worker itself (one render duration), and
- *   discarding slower renders instead would publish nothing at all for
- *   any scene whose render takes longer than the tick rate;
- * - a seek, edit, resize or playback-route change bumps the presentation epoch,
- *   and everything from the previous epoch is dropped.
+ * Paused/scrubbing submits only ever show their exact time. Playing submits
+ * publish completed renders in order; lag is bounded by the worker itself.
+ * A seek, edit, resize or route change bumps the presentation epoch (the
+ * caller's identity), and everything from the previous epoch is dropped.
  */
 class CompositePreviewQueue(
     ownerScope: CoroutineScope,
@@ -147,13 +153,21 @@ class CompositePreviewQueue(
         require(maxPreviewPixels > 0)
     }
 
-    /** The request travels through the conflated channel, so the worker holds
-     *  what it renders, and the newest one submitted is published as state (a
-     *  StateFlow is the only thing that is atomic on every target, wasm
-     *  included). The worker therefore never reads a field the owner is writing. */
-    private val pending = Channel<CompositeRequest>(Channel.CONFLATED)
+    private val pendingDue = Channel<CompositeRequest>(Channel.CONFLATED)
+    private val pendingPrefetch = Channel<CompositeRequest>(
+        Channel.BUFFERED,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
 
     private val latest = MutableStateFlow<CompositeRequest?>(null)
+    private val cache = MutableStateFlow<Map<FrameCacheKey, CompositedFrame>>(emptyMap())
+
+    // Only the owner (submit/submitPrefetch caller) touches this set.
+    private val prefetchWindow = mutableSetOf<FrameCacheKey>()
+
+    // Only the worker touches this.
+    private var heldPrefetch: CompositeRequest? = null
+
     private var closed = false
 
     private val _frame = MutableStateFlow<CompositedFrame?>(null)
@@ -162,9 +176,20 @@ class CompositePreviewQueue(
     private val _error = MutableStateFlow<Throwable?>(null)
     val error: StateFlow<Throwable?> = _error.asStateFlow()
 
+    private val _renderCostSeconds = MutableStateFlow(0.0)
+    val renderCostSeconds: StateFlow<Double> = _renderCostSeconds.asStateFlow()
+
     private val worker = ownerScope.launch {
         try {
-            for (request in pending) {
+            while (isActive) {
+                val request = nextRequest() ?: break
+                if (!isWanted(request)) {
+                    if (request.playing) {
+                        prefetchWindow.remove(FrameCacheKey(request.identity, request.timeUs))
+                    }
+                    continue
+                }
+                val started = TimeSource.Monotonic.markNow()
                 val image = try {
                     withContext(Dispatchers.Default) { backend.render(request) }
                 } catch (cancelled: CancellationException) {
@@ -172,65 +197,98 @@ class CompositePreviewQueue(
                 } catch (failure: Exception) {
                     _error.value = failure
                     null
-                } ?: continue
-
-                val previous = _frame.value
-                val newest = latest.value
-                val acceptable = when {
-                    // A request from a different scene, viewport, epoch or route
-                    // must never reach the screen.
-                    newest == null || newest.identity != request.identity -> false
-                    newest.playing != request.playing -> false
-                    // Paused and scrubbing: only the newest request may show.
-                    !request.playing -> newest.timeUs == request.timeUs
-                    // Continuous playback: publish completed renders in
-                    // order. The serial worker plus conflated pending
-                    // channel already bound how stale a completed render
-                    // can be (one render duration); rejecting by lag
-                    // instead starved every scene slower than the bound.
-                    else -> {
-                        previous == null ||
-                            previous.identity != request.identity ||
-                            request.timeUs >= previous.timeUs
+                }
+                if (image == null) {
+                    if (request.playing) {
+                        prefetchWindow.remove(FrameCacheKey(request.identity, request.timeUs))
+                    }
+                    continue
+                }
+                val costSeconds = started.elapsedNow().inWholeMilliseconds / 1000.0
+                if (costSeconds > 0.0) {
+                    _renderCostSeconds.update { old ->
+                        if (old <= 0.0) costSeconds else old * 0.9 + costSeconds * 0.1
                     }
                 }
-
-                if (acceptable) {
-                    _frame.value = CompositedFrame(
-                        identity = request.identity,
-                        timeUs = request.timeUs,
-                        image = image,
-                    )
-                    _error.value = null
-                }
+                val rendered = CompositedFrame(
+                    identity = request.identity,
+                    timeUs = request.timeUs,
+                    image = image,
+                )
+                cache.update { insert(it, rendered) }
+                publishBest()
             }
         } finally {
             backend.release()
         }
     }
 
-    /** Ask for a frame. Only the owner calls this, so `lastIdentity` and the
-     *  shown frame are only ever touched from one place. */
+    /** Ask for the frame due now. Only the owner calls this. */
     fun submit(request: CompositeRequest) {
         check(!closed && worker.isActive)
         require(request.size.area <= maxPreviewPixels)
 
-        // Only a scene or size change invalidates the shown frame. Epoch and
-        // playing flips (play/pause included) keep the last frame on screen
-        // until its replacement publishes: clearing here flashed to the
-        // surface/black on every play, pause and subtitle cue, and the
-        // route underneath drew its text at a different scale, so overlays
-        // visibly changed size across the flip.
+        // Only a scene or size change invalidates the shown frame and cache.
+        // Epoch and playing flips (play/pause included) keep the last frame
+        // on screen until its replacement publishes: clearing here flashed
+        // to the surface/black on every play, pause and subtitle cue, and
+        // the route underneath drew its text at a different scale, so
+        // overlays visibly changed size across the flip.
         val shown = _frame.value
         if (shown == null || shown.identity.scene != request.identity.scene ||
             shown.identity.size != request.identity.size
         ) {
             _frame.value = null
             _error.value = null
+            cache.value = emptyMap()
+            prefetchWindow.clear()
         }
 
         latest.value = request
-        check(pending.trySend(request).isSuccess)
+
+        val exact = cache.value[FrameCacheKey(request.identity, request.timeUs)]
+        if (exact != null) {
+            _frame.value = exact
+            _error.value = null
+            return
+        }
+        if (request.playing) {
+            val nearest = cache.value.entries
+                .filter { it.key.identity == request.identity && it.key.timeUs < request.timeUs }
+                .maxByOrNull { it.key.timeUs }?.value
+            if (nearest != null &&
+                (shown == null || shown.identity != nearest.identity ||
+                    nearest.timeUs > shown.timeUs || shown.timeUs > request.timeUs)
+            ) {
+                _frame.value = nearest
+            }
+        }
+        check(pendingDue.trySend(request).isSuccess)
+    }
+
+    /** Queue future frames in display order, behind the frame due now. */
+    fun submitPrefetch(requests: List<CompositeRequest>) {
+        if (closed) return
+        val newest = latest.value ?: return
+        val window = mutableSetOf<FrameCacheKey>()
+        for (request in requests) {
+            if (!request.playing || request.identity != newest.identity) continue
+            val key = FrameCacheKey(request.identity, request.timeUs)
+            window.add(key)
+            if (cache.value.containsKey(key) || key in prefetchWindow) continue
+            pendingPrefetch.trySend(request)
+        }
+        prefetchWindow.clear()
+        prefetchWindow.addAll(window)
+    }
+
+    /** Whether the next [count] frames from [fromUs] at [stepUs] are cached. */
+    fun hasFrames(fromUs: Long, stepUs: Long, count: Int): Boolean {
+        val newest = latest.value ?: return false
+        val cached = cache.value
+        return (0 until count).all { i ->
+            cached.containsKey(FrameCacheKey(newest.identity, fromUs + i * stepUs))
+        }
     }
 
     /** Invalidate what is shown: the scene, viewport, epoch or route changed. */
@@ -238,15 +296,100 @@ class CompositePreviewQueue(
         latest.value = null
         _frame.value = null
         _error.value = null
+        cache.value = emptyMap()
+        prefetchWindow.clear()
     }
 
     suspend fun closeAndJoin() {
         if (!closed) {
             closed = true
             invalidate()
-            pending.close()
+            pendingDue.close()
+            pendingPrefetch.close()
         }
         withContext(NonCancellable) { worker.join() }
+    }
+
+    private suspend fun nextRequest(): CompositeRequest? {
+        while (true) {
+            pendingDue.tryReceive().getOrNull()?.let { return it }
+            heldPrefetch?.let {
+                heldPrefetch = null
+                return it
+            }
+            pendingPrefetch.tryReceive().getOrNull()?.let { return it }
+            try {
+                val picked = select {
+                    pendingDue.onReceive { it }
+                    pendingPrefetch.onReceive { won ->
+                        heldPrefetch = won
+                        pendingDue.tryReceive().getOrNull()
+                    }
+                }
+                if (picked != null) return picked
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (closedChannel: ClosedReceiveChannelException) {
+                return null
+            }
+        }
+    }
+
+    private fun isWanted(request: CompositeRequest): Boolean {
+        val newest = latest.value ?: return false
+        if (newest.identity != request.identity) return false
+        if (!request.playing) return request.timeUs == newest.timeUs
+        // The due channel is conflated, so a queued due request is already
+        // the newest one; prefetches far behind or ahead of the playhead
+        // (after a seek) are stale.
+        return request.timeUs >= newest.timeUs - 2_000_000L &&
+            request.timeUs <= newest.timeUs + 5_000_000L
+    }
+
+    private fun publishBest() {
+        val newest = latest.value ?: return
+        val candidate = cache.value.entries
+            .filter {
+                it.key.identity == newest.identity &&
+                    it.key.timeUs <= newest.timeUs &&
+                    (newest.playing || it.key.timeUs == newest.timeUs)
+            }
+            .maxByOrNull { it.key.timeUs }?.value ?: return
+        val shown = _frame.value
+        val exactDue = candidate.timeUs == newest.timeUs
+        val shownAheadOfDue = shown != null && shown.identity == candidate.identity &&
+            shown.timeUs > newest.timeUs
+        if (shown == null || shown.identity != candidate.identity || exactDue ||
+            shownAheadOfDue || candidate.timeUs >= shown.timeUs
+        ) {
+            _frame.value = candidate
+            _error.value = null
+        }
+    }
+
+    private fun insert(
+        entries: Map<FrameCacheKey, CompositedFrame>,
+        frame: CompositedFrame,
+    ): Map<FrameCacheKey, CompositedFrame> {
+        val merged = LinkedHashMap(entries)
+        val key = FrameCacheKey(frame.identity, frame.timeUs)
+        merged.remove(key)
+        merged[key] = frame
+        var bytes = merged.values.sumOf { it.image.pixels.size }
+        val iterator = merged.entries.iterator()
+        while ((merged.size > MAX_CACHED_FRAMES || bytes > MAX_CACHED_BYTES) &&
+            merged.size > 1 && iterator.hasNext()
+        ) {
+            val eldest = iterator.next()
+            bytes -= eldest.value.image.pixels.size
+            iterator.remove()
+        }
+        return merged
+    }
+
+    private companion object {
+        const val MAX_CACHED_FRAMES = 32
+        const val MAX_CACHED_BYTES = 100_663_296
     }
 }
 

@@ -129,6 +129,7 @@ pub trait VideoDecoderBackend {
     ) -> Result<Option<crate::RgbaFrame>, DecodeBackendError>;
     fn finish(&mut self) -> Result<Option<crate::RgbaFrame>, DecodeBackendError>;
     fn reset(&mut self);
+    fn set_skip_before_pts_us(&mut self, _pts_us: i64) {}
 }
 
 #[derive(Debug, thiserror::Error)]

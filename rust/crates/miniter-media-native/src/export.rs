@@ -782,9 +782,11 @@ impl ExportDecodeCache {
                     return Ok(last.clone());
                 }
 
+                entry.session.set_skip_before_pts_us(target_us);
+                let mut recovered = false;
                 loop {
-                    match entry.session.next_frame()? {
-                        Some(frame) => {
+                    match entry.session.next_frame() {
+                        Ok(Some(frame)) => {
                             if frame.pts_us == target_us {
                                 entry.last_pts = frame.pts_us;
                                 entry.last_frame = Some(frame.clone());
@@ -806,7 +808,7 @@ impl ExportDecodeCache {
                             entry.last_pts = frame.pts_us;
                             entry.last_frame = Some(frame);
                         }
-                        None => {
+                        Ok(None) => {
                             if let Some(ref pending) = entry.pending_frame {
                                 let p = pending.clone();
                                 entry.last_frame = Some(p.clone());
@@ -816,6 +818,17 @@ impl ExportDecodeCache {
                             }
                             let last = entry.last_frame.clone();
                             return last.ok_or(DecodeError::NoVideoStream);
+                        }
+                        Err(e) => {
+                            if recovered {
+                                return Err(e);
+                            }
+                            recovered = true;
+                            entry.session.seek_to_time_us(target_us)?;
+                            entry.last_pts = target_us;
+                            entry.last_frame = None;
+                            entry.pending_frame = None;
+                            entry.session.set_skip_before_pts_us(target_us);
                         }
                     }
                 }

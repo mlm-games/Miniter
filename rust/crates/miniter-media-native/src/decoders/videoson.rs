@@ -26,6 +26,8 @@ pub struct VideosonBackend {
     non_zero_pts_seen: u64,
     /// Cached duration derived from min_pts_delta_us.
     frame_duration_us: u64,
+    skip_before_pts_us: i64,
+    skipped_predecessor: Option<videoson::VideoFrame>,
 }
 
 impl VideosonBackend {
@@ -45,6 +47,8 @@ impl VideosonBackend {
             min_pts_delta_us: i64::MAX,
             non_zero_pts_seen: 0,
             frame_duration_us: 0,
+            skip_before_pts_us: i64::MIN,
+            skipped_predecessor: None,
         }
     }
 
@@ -170,6 +174,25 @@ impl VideosonBackend {
             .receive_frame()
             .map_err(|e| DecodeBackendError::Other(format!("videoson recv: {:?}", e)))?
         {
+            if frame.pts.is_some_and(|p| p / 1000 < self.skip_before_pts_us) {
+                self.skipped_predecessor = Some(frame);
+                continue;
+            }
+            if let Some(prev) = self.skipped_predecessor.take() {
+                let converted = self.convert_frame(&prev, fallback_pts_us)?;
+                self.queued.push_back(converted);
+            }
+            let converted = self.convert_frame(&frame, fallback_pts_us)?;
+            self.queued.push_back(converted);
+        }
+        Ok(())
+    }
+
+    fn convert_frame(
+        &self,
+        frame: &videoson::VideoFrame,
+        fallback_pts_us: i64,
+    ) -> Result<RgbaFrame, DecodeBackendError> {
             let (w, h) = (frame.width as usize, frame.height as usize);
 
             let color_info = map_videoson_color(&frame.color_info, h as u32, self.fallback_color);
@@ -296,7 +319,7 @@ impl VideosonBackend {
 
             let pts_from_frame = frame.pts.map(|p| p / 1000).unwrap_or(fallback_pts_us);
 
-            self.queued.push_back(RgbaFrame {
+            Ok(RgbaFrame {
                 width: w as u32,
                 height: h as u32,
                 data: rgba,
@@ -306,9 +329,7 @@ impl VideosonBackend {
                     fallback_pts_us
                 },
                 color_info,
-            });
-        }
-        Ok(())
+            })
     }
 }
 
@@ -445,11 +466,23 @@ impl VideoDecoderBackend for VideosonBackend {
             self.eos_sent = true;
         }
         self.drain_ready_frames(0)?;
+        if self.queued.is_empty()
+            && let Some(prev) = self.skipped_predecessor.take()
+        {
+            let converted = self.convert_frame(&prev, 0)?;
+            self.queued.push_back(converted);
+        }
         Ok(self.queued.pop_front())
+    }
+
+    fn set_skip_before_pts_us(&mut self, pts_us: i64) {
+        self.skip_before_pts_us = pts_us;
     }
 
     fn reset(&mut self) {
         let _ = self.inner.reset();
+        self.skipped_predecessor = None;
+        self.skip_before_pts_us = i64::MIN;
         self.queued.clear();
         self.eos_sent = false;
         self.pts_buffer.clear();
