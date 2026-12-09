@@ -1494,7 +1494,13 @@ fn render_node(
                 height,
                 canvas_background_spec(filters),
             );
-            apply_video_filters(&mut fitted, width, height, filters);
+            apply_video_filters(
+                &mut fitted,
+                width,
+                height,
+                filters,
+                source_pts.as_micros().max(0),
+            );
             filters::scale_alpha(&mut fitted, *opacity);
             Ok(fitted)
         }
@@ -1736,13 +1742,28 @@ fn render_node(
             let mut base =
                 render_node(source, width, height, decode_cache, first_decoded_video_pts_us)?;
             let mut effect = base.clone();
-            apply_video_filters(&mut effect, width, height, filters);
+            apply_video_filters(
+                &mut effect,
+                width,
+                height,
+                filters,
+                node_source_pts_us(source),
+            );
             if !masks.is_empty() {
                 apply_masks_to_frame(&mut effect, width as u32, height as u32, masks);
             }
             alpha_over(&mut base, &effect);
             Ok(base)
         }
+    }
+}
+
+fn node_source_pts_us(node: &RenderNode) -> i64 {
+    match node {
+        RenderNode::VideoFrame { source_pts, .. } => source_pts.as_micros().max(0),
+        RenderNode::Masked { source, .. } => node_source_pts_us(source),
+        RenderNode::Adjustment { source, .. } => node_source_pts_us(source),
+        _ => 0,
     }
 }
 

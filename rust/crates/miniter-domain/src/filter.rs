@@ -230,12 +230,35 @@ pub enum VideoFilter {
         #[serde(default)]
         sharpness: f32,
     },
+    /// Motion stabilization: per-sample correction offsets keyed by
+    /// SOURCE time (microseconds), as normalized fractions of frame
+    /// width/height to shift the image by at that time. Computed by the
+    /// editor's analyze pass; empty offsets render unchanged.
+    Stabilize {
+        #[serde(default = "default_stabilize_smoothness")]
+        smoothness: f32,
+        #[serde(default)]
+        offsets: Vec<StabilizeOffset>,
+    },
     Opacity {
         value: f32,
     },
     BlendMode {
         mode: BlendMode,
     },
+}
+
+/// One stabilization correction sample: shift the frame by
+/// (`dx` * width, `dy` * height) at source time `at_us`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct StabilizeOffset {
+    pub at_us: i64,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+fn default_stabilize_smoothness() -> f32 {
+    0.5
 }
 
 fn default_canvas_color() -> String {

@@ -391,6 +391,9 @@ fn filter_param_mut<'a>(filter: &'a mut VideoFilter, suffix: &str) -> Option<&'a
             "enhance_sharpness" => Some(sharpness),
             _ => None,
         },
+        VideoFilter::Stabilize { smoothness, .. } => {
+            (suffix == "stabilize_smoothness").then_some(smoothness)
+        }
         VideoFilter::CanvasBackground { blur_radius, .. } => {
             (suffix == "canvas_blur").then_some(blur_radius)
         }

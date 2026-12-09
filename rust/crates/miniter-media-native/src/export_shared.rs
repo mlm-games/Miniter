@@ -1510,11 +1510,32 @@ pub(crate) fn canvas_background_spec(
     })
 }
 
+fn stabilize_offset_at(
+    offsets: &[miniter_domain::filter::StabilizeOffset],
+    at_us: i64,
+) -> Option<(f32, f32)> {
+    let first = offsets.first()?;
+    if at_us <= first.at_us {
+        return Some((first.dx, first.dy));
+    }
+    let last = offsets.last()?;
+    if at_us >= last.at_us {
+        return Some((last.dx, last.dy));
+    }
+    let idx = offsets.partition_point(|o| o.at_us <= at_us);
+    let b = &offsets[idx];
+    let a = &offsets[idx - 1];
+    let span = (b.at_us - a.at_us).max(1) as f32;
+    let t = (at_us - a.at_us) as f32 / span;
+    Some((a.dx + (b.dx - a.dx) * t, a.dy + (b.dy - a.dy) * t))
+}
+
 pub(crate) fn apply_video_filters(
     pixels: &mut Vec<u8>,
     width: usize,
     height: usize,
     filter_list: &[VideoFilter],
+    source_pts_us: i64,
 ) {
     let w = width;
     let h = height;
@@ -1530,6 +1551,13 @@ pub(crate) fn apply_video_filters(
                 filters::adjust_contrast(pixels, *contrast);
                 filters::adjust_saturation(pixels, *saturation);
                 filters::sharpen_rgba(pixels, w, h, *sharpness);
+            }
+            VideoFilter::Stabilize { offsets, .. } => {
+                if let Some((dx, dy)) = stabilize_offset_at(offsets, source_pts_us) {
+                    let margin =
+                        offsets.iter().fold(0f32, |m, o| m.max(o.dx.abs()).max(o.dy.abs()));
+                    *pixels = transform_rgba(pixels, w, h, 1.0 + 2.0 * margin, dx, dy, 0.0);
+                }
             }
             VideoFilter::Brightness { value } => filters::adjust_brightness(pixels, *value),
             VideoFilter::Contrast { value } => filters::adjust_contrast(pixels, *value),
