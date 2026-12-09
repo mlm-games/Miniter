@@ -307,6 +307,7 @@ fn apply_transform_keyframes(
     for filter in filters.iter_mut() {
         if let VideoFilter::Transform {
             scale: current_scale,
+            scale_y: _,
             translate_x: current_x,
             translate_y: current_y,
             rotate: current_rotate,
@@ -329,6 +330,7 @@ fn apply_transform_keyframes(
     }
     filters.push(VideoFilter::Transform {
         scale: scale.unwrap_or(1.0),
+        scale_y: None,
         translate_x: tx.unwrap_or(0.0),
         translate_y: ty.unwrap_or(0.0),
         rotate: rotate.unwrap_or(0.0),
@@ -345,6 +347,7 @@ fn filter_param_mut<'a>(filter: &'a mut VideoFilter, suffix: &str) -> Option<&'a
     match filter {
         VideoFilter::Transform {
             scale,
+            scale_y: _,
             translate_x,
             translate_y,
             rotate,
@@ -377,6 +380,32 @@ fn filter_param_mut<'a>(filter: &'a mut VideoFilter, suffix: &str) -> Option<&'a
             "crop_top" => Some(top),
             "crop_right" => Some(right),
             "crop_bottom" => Some(bottom),
+            _ => None,
+        },
+        VideoFilter::Enhance {
+            brightness,
+            contrast,
+            saturation,
+            sharpness,
+        } => match suffix {
+            "enhance_brightness" => Some(brightness),
+            "enhance_contrast" => Some(contrast),
+            "enhance_saturation" => Some(saturation),
+            "enhance_sharpness" => Some(sharpness),
+            _ => None,
+        },
+        VideoFilter::Stabilize { smoothness, .. } => {
+            (suffix == "stabilize_smoothness").then_some(smoothness)
+        }
+        VideoFilter::BackgroundBlur {
+            radius,
+            tolerance,
+            softness,
+            ..
+        } => match suffix {
+            "bgblur_radius" => Some(radius),
+            "bgblur_tolerance" => Some(tolerance),
+            "bgblur_softness" => Some(softness),
             _ => None,
         },
         VideoFilter::CanvasBackground { blur_radius, .. } => {

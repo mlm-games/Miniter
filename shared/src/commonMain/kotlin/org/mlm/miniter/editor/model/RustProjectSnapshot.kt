@@ -543,6 +543,8 @@ data object RustSepiaFilterSnapshot : RustVideoFilterSnapshot
 @SerialName("Transform")
 data class RustTransformFilterSnapshot(
     val scale: Float,
+    @SerialName("scale_y")
+    val scaleY: Float? = null,
     @SerialName("translate_x")
     val translateX: Float,
     @SerialName("translate_y")

@@ -67,6 +67,7 @@ import org.mlm.miniter.engine.toImageBitmap
 import org.mlm.miniter.settings.AppSettings
 import org.mlm.miniter.platform.isWasmPlatform
 import org.mlm.miniter.platform.normalizeMediaUriForPlayback
+import org.mlm.miniter.platform.SupportedFormats
 import org.mlm.miniter.project.KeyframeParams
 import org.mlm.miniter.project.pixelSize
 import org.mlm.miniter.project.defaultOf
@@ -115,6 +116,12 @@ private suspend fun seekToPosition(
         playerState.seekTo(playerState.sliderPos)
         if (postDelayMs > 0) delay(postDelayMs)
     }
+}
+
+private fun isStillImagePath(path: String): Boolean {
+    val ext = path.substringAfterLast('.').lowercase()
+    return ext in SupportedFormats.imageExtensions.map { it.lowercase() } ||
+        ext == "heic" || ext == "heif" || ext == "avif" || ext == "jxl"
 }
 
 sealed interface VisibleMedia {
@@ -278,6 +285,7 @@ private fun visibleVideoOf(
 
 private data class TransformValues(
     val scale: Float,
+    val scaleY: Float,
     val tx: Float,
     val ty: Float,
     val rot: Float,
@@ -288,7 +296,7 @@ private fun clipTransformModifier(
     viewportSize: IntSize,
 ): Modifier = Modifier.graphicsLayer {
     scaleX = tv.scale
-    scaleY = tv.scale
+    scaleY = tv.scaleY
     translationX = tv.tx * viewportSize.width
     translationY = tv.ty * viewportSize.height
     rotationZ = tv.rot
@@ -446,6 +454,8 @@ fun EditorVideoPreview(
     val audioVolume = audioMedia?.third ?: 1f
 
     var fullFileDurationMs by remember { mutableLongStateOf(0L) }
+    var primaryPlayerDurationMs by remember { mutableLongStateOf(0L) }
+    var stillPlayRequested by remember { mutableStateOf(false) }
     var lastLoadedPath by remember { mutableStateOf<String?>(null) }
     var playerReady by remember { mutableStateOf(false) }
     var compositeFrame by remember { mutableStateOf<ImageData?>(null) }
@@ -485,6 +495,21 @@ fun EditorVideoPreview(
     val wantsComposite =
         isWasmPlatform || !nativeRouteSuffices || (hasVideoLayer && !surfaceReady) || hasCurvedText
 
+    // The surface can stand in for the composite when the scene is a
+    // single video layer whose effects it draws itself (transform via
+    // graphicsLayer, colour via matrix): the same eligibility as the
+    // native route, plus transform, which the native gate sends to Rust.
+    val surfaceCanRepresentScene = surfaceReady && !isWasmPlatform && !hasCurvedText &&
+        videosByZ.size == 1 &&
+        videosByZ.single().let { video ->
+            video.masks.isEmpty() &&
+                video.blendMode == RustBlendMode.Normal &&
+                video.filters.none {
+                    it.enabled && filterNeedsRust(it.filter) &&
+                        it.filter !is RustTransformFilterSnapshot
+                }
+        }
+
 
     var visualScale by remember { mutableFloatStateOf(initialVisualScale) }
     var visualTranslateX by remember { mutableFloatStateOf(initialVisualTranslateX) }
@@ -518,6 +543,8 @@ fun EditorVideoPreview(
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
     val currentCanPlayPrimary by rememberUpdatedState(canPlayPrimary)
+    var steppedTargetUs by remember { mutableLongStateOf(0L) }
+    var steppedSince by remember { mutableStateOf(TimeSource.Monotonic.markNow()) }
     // Playback-loop emissions go through a non-snapping setter: routing them
     // through the scrub seek snaps ticks near clip edges back onto the edge,
     // which the loop then reads as an external seek and re-anchors to,
@@ -537,6 +564,13 @@ fun EditorVideoPreview(
 
     fun commitTransform() {
         onCommitTransform?.invoke()
+    }
+
+    fun playStillForDisplay() {
+        if (!stillPlayRequested) {
+            playerState.play()
+            stillPlayRequested = true
+        }
     }
 
     LaunchedEffect(audioSourcePath, audioPlaybackUri) {
@@ -577,6 +611,8 @@ fun EditorVideoPreview(
         if (primaryVideoPath != null && primaryVideoPath != lastLoadedPath) {
             playerReady = false
             fullFileDurationMs = 0L
+            primaryPlayerDurationMs = 0L
+            stillPlayRequested = false
             lastLoadedPath = primaryVideoPath
             primaryVideoUri = null
 
@@ -586,22 +622,30 @@ fun EditorVideoPreview(
             if (!uri.isNullOrBlank()) {
                 playerState.openUri(uri, InitialPlayerState.PAUSE)
 
-                var attempts = 0
-                while (attempts < 40) {
-                    val dur = playerState.metadata.duration
-                    if (dur != null && dur > 0L) {
-                        fullFileDurationMs = dur
-                        break
+                if (isStillImagePath(primaryVideoPath)) {
+                    if (primaryVideo != null) {
+                        fullFileDurationMs = maxOf(primaryVideo.sourceTotalDurationMs, primaryVideo.sourceEndMs)
                     }
-                    delay(100)
-                    attempts++
-                }
+                    playerReady = true
+                } else {
+                    var attempts = 0
+                    while (attempts < 40) {
+                        val dur = playerState.metadata.duration
+                        if (dur != null && dur > 0L) {
+                            primaryPlayerDurationMs = dur
+                            fullFileDurationMs = dur
+                            break
+                        }
+                        delay(100)
+                        attempts++
+                    }
 
-                if (fullFileDurationMs <= 0L && primaryVideo != null) {
-                    fullFileDurationMs = maxOf(primaryVideo.sourceTotalDurationMs, primaryVideo.sourceEndMs)
-                }
+                    if (fullFileDurationMs <= 0L && primaryVideo != null) {
+                        fullFileDurationMs = maxOf(primaryVideo.sourceTotalDurationMs, primaryVideo.sourceEndMs)
+                    }
 
-                playerReady = true
+                    playerReady = true
+                }
             } else {
                 playerReady = false
             }
@@ -610,6 +654,8 @@ fun EditorVideoPreview(
         if (primaryVideoPath == null) {
             playerReady = false
             fullFileDurationMs = 0L
+            primaryPlayerDurationMs = 0L
+            stillPlayRequested = false
             lastLoadedPath = null
             primaryVideoUri = null
             playerState.pause()
@@ -647,10 +693,17 @@ fun EditorVideoPreview(
         playerReady,
         audioPlayerReady,
         fullFileDurationMs,
+        primaryPlayerDurationMs,
+        playerState.duration,
         audioFileDurationMs,
     ) {
         if (!isPlaying) {
-            playerState.pause()
+            // A still's surface only shows its frame while play is
+            // requested (the paused-scrub path below owns that); pausing
+            // it here blanks the preview whenever this effect relaunches
+            // alone (e.g. the player's duration landing after prepare).
+            val stillPrimary = primaryVideo?.let { isStillImagePath(it.sourcePath) } == true
+            if (!stillPrimary) playerState.pause()
             audioPlayerState.pause()
             return@LaunchedEffect
         }
@@ -812,30 +865,42 @@ fun EditorVideoPreview(
             return@LaunchedEffect
         }
 
+        // The surface player is only a usable master clock when it reports
+        // a real duration for a timed clip. Still images have no clock at
+        // all, and a surface that cannot open the file (unsupported codec,
+        // blank URI) never advances either; both fall through to the
+        // wall-clock master below (or the separate-audio master when one
+        // is playing) instead of pinning the playhead at the clip start
+        // while VM still believes playback is running.
+        val primaryIsStill = isStillImagePath(primaryVideo.sourcePath)
         // A clip boundary can switch the primary path: its URI is briefly
         // null while the load effect reopens it. Wait for that instead of
-        // cancelling playback intent (which parked playback at boundaries).
+        // cancelling playback intent (which parked playback at boundaries)
+        // or playing the previous clip's still-loaded media. Exit early
+        // once loading has settled on this path with a blank URI so an
+        // unplayable surface does not stall playback for the full wait.
         var uriWaits = 0
-        while (isActive && !currentCanPlayPrimary && uriWaits < 50) {
+        while (isActive && !currentCanPlayPrimary && uriWaits < 50 &&
+            !(lastLoadedPath == primaryVideoPath && !playerReady)
+        ) {
             delay(100)
             uriWaits++
         }
-        if (!currentCanPlayPrimary) {
-            onPlayingChange(false)
-            playerState.pause()
-            audioPlayerState.pause()
-            return@LaunchedEffect
-        }
+        var hasTimedSurface = false
+        if (!primaryIsStill) {
+            hasTimedSurface = currentCanPlayPrimary &&
+                (primaryPlayerDurationMs > 0L || playerState.duration > 0.0)
 
-        // Not ready yet (duration probe still running at open): return
-        // without cancelling playback intent. playerReady and
-        // fullFileDurationMs are effect keys, so this relaunches and starts
-        // playing as soon as the player reports its duration instead of
-        // silently dropping an early play tap.
-        if (!playerReady || fullFileDurationMs <= 0L) {
-            playerState.pause()
-            audioPlayerState.pause()
-            return@LaunchedEffect
+            // Not ready yet (duration probe still running at open): return
+            // without cancelling playback intent. playerReady and
+            // fullFileDurationMs are effect keys, so this relaunches and starts
+            // playing as soon as the player reports its duration instead of
+            // silently dropping an early play tap.
+            if (currentCanPlayPrimary && (!playerReady || fullFileDurationMs <= 0L)) {
+                playerState.pause()
+                audioPlayerState.pause()
+                return@LaunchedEffect
+            }
         }
 
         val clipEndMs = primaryVideo.startMs + primaryVideo.durationMs
@@ -853,7 +918,7 @@ fun EditorVideoPreview(
         // stutter, clock lag). When the clips are still aligned twins,
         // take the audio through the video player itself (its volume is 0
         // by construction in that case) and never start the second player.
-        val singlePlayerAudio = audioClip != null && audioSourcePath != null &&
+        val singlePlayerAudio = hasTimedSurface && audioClip != null && audioSourcePath != null &&
             audioSourcePath == primaryVideo.sourcePath &&
             kotlin.math.abs(audioClip.sourceStartMs - primaryVideo.sourceStartMs) < 250L &&
             kotlin.math.abs(audioClip.startMs - primaryVideo.startMs) < 250L
@@ -861,9 +926,17 @@ fun EditorVideoPreview(
             playerState.volume = audioVolume.coerceIn(0f, 1f)
         }
 
-        seekToPosition(playerState, sourceTimeMs, fullFileDurationMs, 999f, 100)
-
-        playerState.play()
+        if (hasTimedSurface) {
+            seekToPosition(playerState, sourceTimeMs, fullFileDurationMs, 999f, 100)
+            playerState.play()
+        } else if (primaryIsStill && currentCanPlayPrimary) {
+            // No seek exists for a still, but the surface only prepares
+            // and shows its frame once play is requested; the wall clock
+            // below (not this player's frozen clock) masters playback.
+            playStillForDisplay()
+        } else {
+            playerState.pause()
+        }
 
         if (!singlePlayerAudio && audioSourcePath != null && canPlayAudio && audioStartMs != null && audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L) {
             if (playheadMs in audioStartMs until audioEndMs) {
@@ -881,6 +954,13 @@ fun EditorVideoPreview(
         var lastEmittedMs = playheadMs
         var ticks = 0
         val safeSpeed = primaryVideo.speed.takeIf { it > 0.01f } ?: 1f
+        var wallAnchorMs = playheadMs
+        var wallMark = TimeSource.Monotonic.markNow()
+        var lastMasterSourceMs = Long.MIN_VALUE
+        var masterFrozenTicks = 0
+        var lastAudioMasterMs = Long.MIN_VALUE
+        var audioFrozenTicks = 0
+        var wallClockFallback = false
 
         while (isActive) {
             delay(33)
@@ -901,12 +981,66 @@ fun EditorVideoPreview(
                 (playerState.currentTime * 1000.0).toLong()
             }
             val ac = audioClip
+            val wallClockMaster = !separateAudio && !hasTimedSurface
+            if (playerState.isPlaying) stillPlayRequested = false
+            if (!separateAudio && hasTimedSurface && !wallClockFallback && !playerState.isLoading) {
+                if (masterSourceMs == lastMasterSourceMs) {
+                    masterFrozenTicks++
+                } else {
+                    masterFrozenTicks = 0
+                    lastMasterSourceMs = masterSourceMs
+                }
+                if (masterFrozenTicks > 75) {
+                    wallClockFallback = true
+                    wallAnchorMs = lastEmittedMs
+                    wallMark = TimeSource.Monotonic.markNow()
+                    val srcOffset = lastEmittedMs - primaryVideo.startMs
+                    seekToPosition(
+                        playerState,
+                        primaryVideo.sourceStartMs + (srcOffset * safeSpeed).toLong(),
+                        fullFileDurationMs,
+                        999f,
+                        0,
+                    )
+                    playerState.play()
+                }
+            }
+            if (separateAudio && primaryIsStill && !wallClockFallback && !audioPlayerState.isLoading) {
+                if (masterSourceMs == lastAudioMasterMs) {
+                    audioFrozenTicks++
+                } else {
+                    audioFrozenTicks = 0
+                    lastAudioMasterMs = masterSourceMs
+                }
+                if (audioFrozenTicks > 75) {
+                    wallClockFallback = true
+                    wallAnchorMs = lastEmittedMs
+                    wallMark = TimeSource.Monotonic.markNow()
+                    val acNow = ac
+                    if (acNow != null && lastEmittedMs in acNow.startMs until (acNow.startMs + acNow.durationMs)) {
+                        val acSpeedNow = acNow.speed.takeIf { it > 0.01f } ?: 1f
+                        seekToPosition(
+                            audioPlayerState,
+                            acNow.sourceStartMs + ((lastEmittedMs - acNow.startMs) * acSpeedNow).toLong(),
+                            audioFileDurationMs,
+                            999f,
+                            0,
+                        )
+                        audioPlayerState.play()
+                    }
+                }
+            }
+            val effectiveWallClock = wallClockMaster || wallClockFallback
             var newPlayhead = when {
+                wallClockFallback && primaryIsStill ->
+                    wallAnchorMs + wallMark.elapsedNow().inWholeMilliseconds
                 separateAudio && ac != null && masterSourceMs >= ac.sourceStartMs &&
                     masterSourceMs <= audioFileDurationMs * 2L -> {
                     val acSpeed = ac.speed.takeIf { it > 0.01f } ?: 1f
                     ac.startMs + ((masterSourceMs - ac.sourceStartMs) / acSpeed).toLong()
                 }
+                effectiveWallClock ->
+                    wallAnchorMs + wallMark.elapsedNow().inWholeMilliseconds
                 !separateAudio && masterSourceMs >= primaryVideo.sourceStartMs &&
                     masterSourceMs <= fullFileDurationMs * 2L ->
                     primaryVideo.startMs + ((masterSourceMs - primaryVideo.sourceStartMs) / safeSpeed).toLong()
@@ -924,7 +1058,7 @@ fun EditorVideoPreview(
             // stale-position artifact (e.g. exactly the next clip's start,
             // which would flip primary back to the previous clip at its
             // inclusive end and oscillate across the boundary).
-            if (!masterPlaying && externalMs == lastEmittedMs &&
+            if (!effectiveWallClock && !masterPlaying && externalMs == lastEmittedMs &&
                 (kotlin.math.abs(newPlayhead - lastEmittedMs) > 250L || newPlayhead < lastEmittedMs)
             ) {
                 newPlayhead = lastEmittedMs
@@ -941,14 +1075,18 @@ fun EditorVideoPreview(
                 // and seek the players to the new position instead of
                 // fighting the drag on the next tick.
                 newPlayhead = externalMs
-                val srcOffset = externalMs - primaryVideo.startMs
-                seekToPosition(
-                    playerState,
-                    primaryVideo.sourceStartMs + (srcOffset * primaryVideo.speed).toLong(),
-                    fullFileDurationMs,
-                    999f,
-                    0,
-                )
+                wallAnchorMs = externalMs
+                wallMark = TimeSource.Monotonic.markNow()
+                if (hasTimedSurface) {
+                    val srcOffset = externalMs - primaryVideo.startMs
+                    seekToPosition(
+                        playerState,
+                        primaryVideo.sourceStartMs + (srcOffset * primaryVideo.speed).toLong(),
+                        fullFileDurationMs,
+                        999f,
+                        0,
+                    )
+                }
                 if (!singlePlayerAudio && audioSourcePath != null && canPlayAudio && audioStartMs != null &&
                     audioEndMs != null && audioPlayerReady && audioFileDurationMs > 0L
                 ) {
@@ -971,14 +1109,14 @@ fun EditorVideoPreview(
             // kdroidfilter's play() at ENDED seeks to 0 and plays, and its
             // currentTime can also reset to 0 there, both of which would
             // loop playback back to the start instead of stopping.
-            val masterResetToStart = ticks > 5 && externalMs == lastEmittedMs &&
+            val masterResetToStart = !effectiveWallClock && ticks > 5 && externalMs == lastEmittedMs &&
                 lastEmittedMs > clipEndMs - 1000L &&
                 if (separateAudio && ac != null) {
                     masterSourceMs < ac.sourceStartMs
                 } else {
                     masterSourceMs < primaryVideo.sourceStartMs
                 }
-            val masterEndedNearEnd = ticks > 5 && externalMs == lastEmittedMs &&
+            val masterEndedNearEnd = !effectiveWallClock && ticks > 5 && externalMs == lastEmittedMs &&
                 newPlayhead >= clipEndMs - 250L &&
                 !(if (separateAudio) audioPlayerState.isPlaying else playerState.isPlaying) &&
                 !(if (separateAudio) audioPlayerState.isLoading else playerState.isLoading)
@@ -1002,7 +1140,18 @@ fun EditorVideoPreview(
             // during prepare (play intent lost, clock frozen at the seek
             // point); re-assert periodically while VM wants playback.
             if (newPlayhead < clipEndMs - 300L && ticks % 15 == 0 && !playerState.isPlaying) {
-                playerState.play()
+                if (hasTimedSurface) {
+                    playerState.play()
+                } else if (primaryIsStill) {
+                    stillPlayRequested = false
+                    playStillForDisplay()
+                }
+            }
+            if (separateAudio && ac != null && ticks % 15 == 0 &&
+                !audioPlayerState.isPlaying && !audioPlayerState.isLoading &&
+                newPlayhead in ac.startMs until (ac.startMs + ac.durationMs - 300L)
+            ) {
+                audioPlayerState.play()
             }
             if (separateAudio && ac != null && ticks % 15 == 0 &&
                 !audioPlayerState.isPlaying && !audioPlayerState.isLoading &&
@@ -1013,7 +1162,7 @@ fun EditorVideoPreview(
 
             // Video follows the audio master: correct only the video
             // player (a visual seek is inaudible; reseeking audio clicks).
-            if (separateAudio && !playerState.isLoading && ticks > 2 &&
+            if (separateAudio && hasTimedSurface && !playerState.isLoading && ticks > 2 &&
                 newPlayhead in primaryVideo.startMs until clipEndMs
             ) {
                 val expectedVideoSourceMs = primaryVideo.sourceStartMs +
@@ -1068,6 +1217,22 @@ fun EditorVideoPreview(
     LaunchedEffect(playheadMs, isPlaying, primaryVideo?.id, playerReady, fullFileDurationMs, canPlayPrimary) {
         if (isPlaying) return@LaunchedEffect
         val video = primaryVideo ?: return@LaunchedEffect
+        if (isStillImagePath(video.sourcePath)) {
+            // A single play() here races the load effect's prepare and
+            // can be dropped, leaving a black preview while paused;
+            // retry until the surface reports playing (it then holds
+            // the still frame silently).
+            if (canPlayPrimary) {
+                var tries = 0
+                while (isActive && !playerState.isPlaying && tries < 20) {
+                    stillPlayRequested = false
+                    playStillForDisplay()
+                    delay(250)
+                    tries++
+                }
+            }
+            return@LaunchedEffect
+        }
         if (!canPlayPrimary || !playerReady || fullFileDurationMs <= 0L) return@LaunchedEffect
         val offsetInClip = (playheadMs - video.startMs).coerceIn(0L, video.durationMs)
         val sourceTimeMs = video.sourceStartMs + (offsetInClip * video.speed).toLong()
@@ -1209,11 +1374,17 @@ fun EditorVideoPreview(
             else staticFilter?.translateY ?: defaultOf(KeyframeParams.TRANSFORM_TRANSLATE_Y)
         val rot = if (hasKF) (kfRot ?: staticFilter?.rotate ?: defaultOf(KeyframeParams.TRANSFORM_ROTATE))
             else staticFilter?.rotate ?: defaultOf(KeyframeParams.TRANSFORM_ROTATE)
-        return TransformValues(scale, tx, ty, rot)
+        return TransformValues(scale = scale, scaleY = staticFilter?.scaleY ?: scale, tx = tx, ty = ty, rot = rot)
     }
 
     val primaryDisplay = if (isInteracting && transformFilter != null) {
-        TransformValues(renderScale, renderTranslateX, renderTranslateY, renderRotate)
+        TransformValues(
+            scale = renderScale,
+            scaleY = transformFilter?.scaleY ?: renderScale,
+            tx = renderTranslateX,
+            ty = renderTranslateY,
+            rot = renderRotate,
+        )
     } else {
         clipDisplayValues(primaryVideo, primaryKfScale, primaryKfTx, primaryKfTy, primaryKfRot, hasPrimaryKF, primaryOwnTransform)
     }
@@ -1335,11 +1506,35 @@ fun EditorVideoPreview(
             previewQueue.invalidate()
             return@LaunchedEffect
         }
+        // While lagging behind the playhead during playback, submit
+        // sequential timestamps just ahead of the last published frame
+        // instead of jumping to the newest playhead time each tick:
+        // every grab then decodes forward incrementally from the
+        // cache position and publishes in ~250ms steps,
+        // instead of one multi-second leap that leaves the picture
+        // frozen while the bar moves. Far-ahead targets (seeks) still
+        // submit directly.
+        val publishedUs = compositePlayheadUs
+        val lagUs = if (publishedUs == Long.MIN_VALUE) 0L else renderTimestampUs - publishedUs
+        val submitTimeUs = if (isPlaying && lagUs > 750_000L && lagUs <= 3_000_000L) {
+            if (steppedTargetUs <= publishedUs) {
+                steppedTargetUs = publishedUs + 250_000L
+                steppedSince = TimeSource.Monotonic.markNow()
+            } else if (steppedSince.elapsedNow().inWholeMilliseconds > 750L) {
+                // The grab at this timestamp keeps failing or is very
+                // slow; skip ahead instead of retrying it every tick.
+                steppedTargetUs += 250_000L
+                steppedSince = TimeSource.Monotonic.markNow()
+            }
+            minOf(renderTimestampUs, steppedTargetUs)
+        } else {
+            renderTimestampUs
+        }
         previewQueue.submit(
             CompositeRequest(
                 scene = scene ?: return@LaunchedEffect,
                 presentationEpoch = presentationEpoch,
-                timeUs = renderTimestampUs,
+                timeUs = submitTimeUs,
                 size = previewSize,
                 playing = isPlaying,
                 hardwareAcceleration = settings.hardwareAccelerationEnabled,
@@ -1349,15 +1544,21 @@ fun EditorVideoPreview(
     }
 
     val compositeBitmap = remember(compositeFrame) { compositeFrame?.toImageBitmap() }
-    // Who draws the overlay words is one decision, not freshness AND-ed with the
-    // route: while a composited frame is on screen, Rust draws them; otherwise
-    // this panel does, from shaped outlines.
-    val wordsDrawnByComposite = wantsComposite && compositeBitmap != null
-    // On wasm there is no visible surface underneath to fall back to while a
-    // playback frame is stale, so the last composite frame stays up instead
-    // of flashing to the black background.
+    // Hold the last composite frame while it is the intended display:
+    // hiding it whenever a render lagged the playhead let the raw surface
+    // underneath show through at the wrong aspect and sharpness, so the
+    // picture flickered in size every time freshness toggled. The one
+    // exception is a long render stall (>1s behind the playhead) on a
+    // scene the surface represents identically (same canvas rect and
+    // transforms): there the moving surface beats a frozen held frame,
+    // and normal render cadence never reaches the threshold.
     val compositeIsFresh = compositeBitmap != null &&
-        (isWasmPlatform || !isPlaying || renderTimestampUs - compositePlayheadUs <= PLAYBACK_FRAME_MAX_LAG_US)
+        (!isPlaying || !surfaceCanRepresentScene ||
+            renderTimestampUs - compositePlayheadUs <= PLAYBACK_STALE_FALLBACK_US)
+    // Who draws the overlay words follows whichever display is on
+    // screen: while a composited frame shows, Rust draws them;
+    // otherwise this panel does, from shaped outlines.
+    val wordsDrawnByComposite = wantsComposite && compositeBitmap != null && compositeIsFresh
     val thumbnailBitmap = remember(thumbnailFallback) { thumbnailFallback?.toImageBitmap() }
 
     val transformModifier = Modifier
@@ -1415,14 +1616,47 @@ fun EditorVideoPreview(
                         }
 
                         if (surfaceReady) {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                VideoPlayerSurface(
-                                    playerState = playerState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .then(clipTransformModifier(primaryDisplay, viewportSize))
-                                        .then(surfaceEffectsModifier(primaryVideo?.filters.orEmpty(), primaryVideo?.opacity ?: 1f)),
-                                )
+                            // The surface renders into the same canvas rect
+                            // the composite targets (contentArea), not the
+                            // whole panel box: filling the box made its
+                            // letterboxing and transform shifts disagree
+                            // with the composite geometry, so the picture
+                            // jumped size whenever the surface showed
+                            // through (native route, or before the first
+                            // composite frame of a segment lands).
+                            val canvasDensity = LocalDensity.current
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(
+                                        width = with(canvasDensity) { contentArea.width.toDp() },
+                                        height = with(canvasDensity) { contentArea.height.toDp() },
+                                    )
+                                    .clipToBounds(),
+                            ) {
+                                // The surface view sizes itself once from
+                                // the constraints at creation; during
+                                // initial layout those are transient (the
+                                // panel height settles later), which left
+                                // it measuring short - a squashed strip at
+                                // the top of the box - until recreated.
+                                key(viewportSize) {
+                                    VideoPlayerSurface(
+                                        playerState = playerState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                clipTransformModifier(
+                                                    primaryDisplay,
+                                                    IntSize(
+                                                        contentArea.width.toInt().coerceAtLeast(1),
+                                                        contentArea.height.toInt().coerceAtLeast(1),
+                                                    ),
+                                                ),
+                                            )
+                                            .then(surfaceEffectsModifier(primaryVideo?.filters.orEmpty(), primaryVideo?.opacity ?: 1f)),
+                                    )
+                                }
                             }
                         }
 
@@ -1671,13 +1905,13 @@ fun EditorVideoPreview(
     }
 }
 
+<
 private const val PLAYBACK_MAX_LONG_EDGE = 1280
 private const val PLAYBACK_MAX_PIXELS = 1_048_576
+private const val PLAYBACK_STALE_FALLBACK_US = 1_000_000L
 private const val PAUSED_MAX_LONG_EDGE = 2560
 private val PAUSED_MAX_PIXELS = MAX_PREVIEW_PIXELS.toInt()
 private const val PREVIEW_SUPERSAMPLE = 2
-
-private const val PLAYBACK_FRAME_MAX_LAG_US = 150_000L
 
 private data class AudioClipInfo(
     val id: String,

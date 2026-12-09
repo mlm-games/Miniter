@@ -237,6 +237,7 @@ fun readFilterProperty(filter: RustVideoFilterSnapshot, paramKey: String): Float
     }
     is RustTransformFilterSnapshot -> when (paramKey) {
         "scale" -> filter.scale
+        "scale_y" -> filter.scaleY ?: filter.scale
         "translate_x" -> filter.translateX
         "translate_y" -> filter.translateY
         "rotate" -> filter.rotate

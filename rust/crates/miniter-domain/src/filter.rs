@@ -116,6 +116,8 @@ pub enum VideoFilter {
     },
     Transform {
         scale: f32,
+        #[serde(default)]
+        scale_y: Option<f32>,
         translate_x: f32,
         translate_y: f32,
         rotate: f32,
@@ -217,12 +219,65 @@ pub enum VideoFilter {
         #[serde(default = "default_vignette_softness")]
         softness: f32,
     },
+    /// One-click auto enhance: exposure lift, contrast and saturation
+    /// stretch, plus a touch of sharpening. Params use the same units as
+    /// the standalone Brightness/Contrast/Saturation/Sharpen filters.
+    Enhance {
+        #[serde(default)]
+        brightness: f32,
+        #[serde(default = "default_grade_unity")]
+        contrast: f32,
+        #[serde(default = "default_grade_unity")]
+        saturation: f32,
+        #[serde(default)]
+        sharpness: f32,
+    },
+    /// Motion stabilization: per-sample correction offsets keyed by
+    /// SOURCE time (microseconds), as normalized fractions of frame
+    /// width/height to shift the image by at that time. Computed by the
+    /// editor's analyze pass; empty offsets render unchanged.
+    Stabilize {
+        #[serde(default = "default_stabilize_smoothness")]
+        smoothness: f32,
+        #[serde(default)]
+        offsets: Vec<StabilizeOffset>,
+    },
+    /// Cutout background blur: key out `key_color` with the same matte
+    /// math as ChromaKey, keep the subject sharp, blur everything behind
+    /// it. For chroma-keyed footage; empty key color keeps green screen.
+    BackgroundBlur {
+        #[serde(default = "default_chroma_key_color")]
+        key_color: String,
+        #[serde(default = "default_chroma_tolerance")]
+        tolerance: f32,
+        #[serde(default = "default_chroma_softness")]
+        softness: f32,
+        #[serde(default = "default_bg_blur_radius")]
+        radius: f32,
+    },
     Opacity {
         value: f32,
     },
     BlendMode {
         mode: BlendMode,
     },
+}
+
+/// One stabilization correction sample: shift the frame by
+/// (`dx` * width, `dy` * height) at source time `at_us`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct StabilizeOffset {
+    pub at_us: i64,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+fn default_stabilize_smoothness() -> f32 {
+    0.5
+}
+
+fn default_bg_blur_radius() -> f32 {
+    12.0
 }
 
 fn default_canvas_color() -> String {

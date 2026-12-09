@@ -1,3 +1,24 @@
+## v0.10.6
+
+- deps: videoson 0.7.2
+- preview: cross clip boundaries without parking
+- preview: hold playhead until master clock catches up
+- audio: realtime mixer peak tracking for meters
+- preview: hold playhead until master clock catches up
+- transform: transparent outside frame, no edge streaks
+- preview: live session for shaping, align glyphs, unhide composite text
+- edit: roll clip command for edit-point rolls
+- audio: soloed tracks are the only audible ones
+- preview: stop at clip end instead of restarting
+- test: curved overlay draws glyphs
+- preview: play through clip gaps, last frame at end
+- deps: muxfin 0.7.1 export durations
+- fix: image stills, text effects, end-of-clip loop
+- test: realtime mixer source-map decode
+- audio: realtime mixer source-map constructor
+- audio: realtime window mixer
+
+
 ## v0.10.5
 
 - preview: split twins share one player clock

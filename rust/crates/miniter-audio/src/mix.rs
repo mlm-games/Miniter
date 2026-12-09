@@ -533,10 +533,11 @@ fn decode_source_audio(
     source_path: &str,
     source_map: Option<&HashMap<String, Vec<u8>>>,
 ) -> Result<DecodedAudio, DecodeAudioError> {
-    if let Some(map) = source_map
-        && let Some(bytes) = map.get(source_path)
-    {
-        return decode_audio_f32_bytes(bytes, extension_hint_from_path(source_path));
+    if let Some(map) = source_map {
+        return match map.get(source_path) {
+            Some(bytes) => decode_audio_f32_bytes(bytes, extension_hint_from_path(source_path)),
+            None => Err(DecodeAudioError::NoAudioTrack),
+        };
     }
 
     decode_audio_f32(Path::new(source_path))
@@ -917,6 +918,35 @@ mod tests {
         assert!(peak > 0.1, "source-map tone rendered, peak {peak}");
         let tail = mixer.render_window(48_000, 100);
         assert!(tail.iter().all(|s| *s == 0.0), "past the clip is silence");
+    }
+
+    #[test]
+    fn source_map_miss_renders_silence_not_filesystem() {
+        let dir = std::env::temp_dir().join("miniter-source-map-miss-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("present.wav");
+        write_tone(&path, 440.0, 1);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut map = HashMap::new();
+        map.insert("present.wav".to_string(), bytes);
+        let project = project_with(vec![
+            audio_clip("present.wav", 0, 1_000_000),
+            audio_clip("definitely-missing.wav", 1_000_000, 1_000_000),
+        ]);
+        let mixer = RealtimeMixer::new_with_source_map(
+            &project,
+            MixConfig { sample_rate: 48_000, channels: 1 },
+            Some(&map),
+        )
+        .unwrap();
+        let head = mixer.render_window(0, 4_800);
+        let peak = head.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.1, "mapped tone rendered, peak {peak}");
+        let tail = mixer.render_window(48_000, 100);
+        assert!(
+            tail.iter().all(|s| *s == 0.0),
+            "unmapped clip is silence, not a filesystem lookup"
+        );
     }
 
     #[test]

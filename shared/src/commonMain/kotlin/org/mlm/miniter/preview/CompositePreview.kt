@@ -130,20 +130,20 @@ class ExistingRustCompositeBackend : CompositeBackend {
  *
  * Acceptance rules, per [submit]'s caller state:
  * - paused or scrubbing: only the newest request may publish;
- * - playing: a request slightly older than the newest still publishes, within
- *   [maxPlaybackLagUs], so a renderer slower than the tick rate does not spin
- *   forever while publishing nothing;
+ * - playing: every completed render whose identity is still current
+ *   publishes, in submission order. Lag behind the newest submitted time
+ *   is bounded by the serial worker itself (one render duration), and
+ *   discarding slower renders instead would publish nothing at all for
+ *   any scene whose render takes longer than the tick rate;
  * - a seek, edit, resize or playback-route change bumps the presentation epoch,
  *   and everything from the previous epoch is dropped.
  */
 class CompositePreviewQueue(
     ownerScope: CoroutineScope,
     private val backend: CompositeBackend,
-    private val maxPlaybackLagUs: Long = 100_000L,
     private val maxPreviewPixels: Long = MAX_PREVIEW_PIXELS,
 ) {
     init {
-        require(maxPlaybackLagUs >= 0)
         require(maxPreviewPixels > 0)
     }
 
@@ -183,15 +183,15 @@ class CompositePreviewQueue(
                     newest.playing != request.playing -> false
                     // Paused and scrubbing: only the newest request may show.
                     !request.playing -> newest.timeUs == request.timeUs
-                    // Continuous playback: a slightly older frame still shows,
-                    // within the lag bound, so a render slower than the tick rate
-                    // does not publish nothing at all.
+                    // Continuous playback: publish completed renders in
+                    // order. The serial worker plus conflated pending
+                    // channel already bound how stale a completed render
+                    // can be (one render duration); rejecting by lag
+                    // instead starved every scene slower than the bound.
                     else -> {
-                        val withinLag = newest.timeUs - request.timeUs <= maxPlaybackLagUs
-                        val movesForward = previous == null ||
+                        previous == null ||
                             previous.identity != request.identity ||
                             request.timeUs >= previous.timeUs
-                        withinLag && movesForward
                     }
                 }
 

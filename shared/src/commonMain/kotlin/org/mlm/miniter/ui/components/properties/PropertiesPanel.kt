@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -181,6 +182,8 @@ fun PropertiesPanel(
 
         Spacer(Modifier.height(12.dp))
 
+        var propertyQuery by remember(selectedClipId) { mutableStateOf("") }
+
         if (clip == null) {
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -194,6 +197,22 @@ fun PropertiesPanel(
             }
             return@Column
         }
+
+        OutlinedTextField(
+            value = propertyQuery,
+            onValueChange = { propertyQuery = it },
+            placeholder = { Text("Search properties") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search properties") },
+            trailingIcon = {
+                if (propertyQuery.isNotEmpty()) {
+                    IconButton(onClick = { propertyQuery = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        )
 
         when (val kind = clip.kind) {
             is RustVideoClipKind -> VideoClipProperties(
@@ -214,6 +233,7 @@ fun PropertiesPanel(
                 onApplyTransitionToAll = onApplyTransitionToAll,
                 onSetOpacity = onSetOpacity,
                 onSetBlendMode = onSetBlendMode,
+                searchQuery = propertyQuery,
                 onApplyKenBurns = onApplyKenBurns,
                 onApplySpeedCurve = onApplySpeedCurve,
                 onFitToCanvas = onFitToCanvas,
@@ -238,6 +258,7 @@ fun PropertiesPanel(
                 clip = clip,
                 kind = kind,
                 playheadMs = playheadMs,
+                searchQuery = propertyQuery,
                 onSetVolume = onSetVolume,
                 onAddAudioFilter = onAddAudioFilter,
                 onRemoveAudioFilter = onRemoveAudioFilter,
@@ -276,6 +297,7 @@ fun PropertiesPanel(
                 clip = clip,
                 kind = kind,
                 playheadMs = playheadMs,
+                searchQuery = propertyQuery,
                 onAddFilter = onAddFilter,
                 onRemoveFilter = onRemoveFilter,
                 onApplyFilterToAll = onApplyFilterToAll,
@@ -296,10 +318,12 @@ fun PropertiesPanel(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun VideoClipProperties(
     clip: RustClipSnapshot,
     kind: RustVideoClipKind,
     playheadMs: Long = 0L,
+    searchQuery: String = "",
     onAddFilter: (String, RustVideoEffectSnapshot) -> Unit,
     onRemoveFilter: (String, Int) -> Unit,
     onApplyFilterToAll: (String, Int) -> Unit = { _, _ -> },
@@ -349,6 +373,10 @@ private fun VideoClipProperties(
         playheadUs >= clip.timelineStartUs &&
         playheadUs < clip.timelineStartUs + clip.timelineDurationUs
     val trackEnabled = !maskTrackRunning && !autoReframeRunning && !stabilizeRunning && !removeSilenceRunning
+    fun sectionMatches(keywords: String): Boolean {
+        val q = searchQuery.trim().lowercase()
+        return q.isEmpty() || keywords.contains(q)
+    }
 
     Text(fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(4.dp))
@@ -360,290 +388,310 @@ private fun VideoClipProperties(
 
     Spacer(Modifier.height(16.dp))
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Speed", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-        KeyframeToggle(KeyframeParams.SPEED, clip, clipOffsetUs, onAddKeyframe)
-    }
-    var speedValue by remember(clipSpeed) { mutableFloatStateOf(clipSpeed) }
-    Slider(
-        value = speedValue,
-        onValueChange = { speedValue = it },
-        onValueChangeFinished = { onSetSpeed(clip.id, speedValue) },
-        valueRange = 0.25f..4f,
-        steps = 14,
-    )
-    Text("${formatFixed(speedValue, 2)}x", style = MaterialTheme.typography.labelSmall)
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        speedPresets.forEach { (factor, label) ->
-            AssistChip(
-                onClick = { onSetSpeed(clip.id, factor) },
-                label = { Text(label) },
-            )
+    if (sectionMatches("speed curve playback rate tempo")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Speed", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            KeyframeToggle(KeyframeParams.SPEED, clip, clipOffsetUs, onAddKeyframe)
         }
-    }
-
-    Spacer(Modifier.height(8.dp))
-    Text(
-        "Speed curve",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Spacer(Modifier.height(4.dp))
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        speedCurvePresets.forEach { preset ->
-            AssistChip(
-                onClick = { onApplySpeedCurve(clip.id, preset) },
-                label = { Text(preset.label) },
-            )
-        }
-        AssistChip(
-            onClick = { onApplySpeedCurve(clip.id, null) },
-            label = { Text("None") },
+        var speedValue by remember(clipSpeed) { mutableFloatStateOf(clipSpeed) }
+        Slider(
+            value = speedValue,
+            onValueChange = { speedValue = it },
+            onValueChangeFinished = { onSetSpeed(clip.id, speedValue) },
+            valueRange = 0.25f..4f,
+            steps = 14,
         )
-    }
-
-    Spacer(Modifier.height(16.dp))
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Volume", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-        KeyframeToggle(KeyframeParams.VOLUME, clip, clipOffsetUs, onAddKeyframe)
-    }
-    var volumeValue by remember(clipVolume) { mutableFloatStateOf(clipVolume) }
-    Slider(
-        value = volumeValue,
-        onValueChange = { volumeValue = it },
-        onValueChangeFinished = { onSetVolume(clip.id, volumeValue) },
-        valueRange = 0f..2f,
-        steps = 19,
-    )
-    Text(paramDefOrUnknown(KeyframeParams.VOLUME).format(volumeValue), style = MaterialTheme.typography.labelSmall)
-
-    Spacer(Modifier.height(16.dp))
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Opacity", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-        KeyframeToggle(KeyframeParams.OPACITY, clip, clipOffsetUs, onAddKeyframe)
-    }
-    var opacityValue by remember(clipOpacity) { mutableFloatStateOf(clipOpacity) }
-    Slider(
-        value = opacityValue,
-        onValueChange = { opacityValue = it },
-        onValueChangeFinished = { onSetOpacity(clip.id, opacityValue) },
-        valueRange = 0f..1f,
-    )
-    Text(paramDefOrUnknown(KeyframeParams.OPACITY).format(opacityValue), style = MaterialTheme.typography.labelSmall)
-
-    Spacer(Modifier.height(16.dp))
-
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val hasFadeIn = clip.transitionIn?.kind == RustTransitionKind.CrossFade
-        AssistChip(
-            onClick = {
-                onSetTransitionIn(
-                    clip.id,
-                    if (hasFadeIn) null
-                    else RustTransitionSnapshot(RustTransitionKind.CrossFade, 500_000L),
-                )
-            },
-            label = { Text(if (hasFadeIn) "Remove fade in" else "Fade in from black") },
-        )
-        val hasFadeOut = clip.transitionOut?.kind == RustTransitionKind.CrossFade
-        AssistChip(
-            onClick = {
-                onSetTransitionOut(
-                    clip.id,
-                    if (hasFadeOut) null
-                    else RustTransitionSnapshot(RustTransitionKind.CrossFade, 500_000L),
-                )
-            },
-            label = { Text(if (hasFadeOut) "Remove fade out" else "Fade out to black") },
-        )
-    }
-    Spacer(Modifier.height(8.dp))
-    FadeTransitionsPair(
-        transitionIn = clip.transitionIn,
-        transitionOut = clip.transitionOut,
-        onSetTransitionIn = { onSetTransitionIn(clip.id, it) },
-        onSetTransitionOut = { onSetTransitionOut(clip.id, it) },
-        options = videoTransitionOptions,
-        durationRange = 0.1f..2f,
-        durationSteps = 18,
-        inLabel = "Transition In",
-        outLabel = "Transition Out",
-        inDescription = "Controls how this clip enters. Adds a fade effect to the start of this clip and the end of the previous clip.",
-        outDescription = "Controls how this clip exits. Adds a fade effect to the end of this clip and the start of the next clip.",
-    )
-    clip.transitionIn?.let { transition ->
-        TextButton(onClick = { onApplyTransitionToAll(transition.kind, transition.duration) }) {
-            Text("Apply to all cuts")
-        }
-    }
-
-    Spacer(Modifier.height(16.dp))
-
-    Text("Blend", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
-    var blendExpanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { blendExpanded = true }) {
-            Text(blendModeLabel(clip.blendMode))
-        }
-        DropdownMenu(expanded = blendExpanded, onDismissRequest = { blendExpanded = false }) {
-            blendModeOptions.forEach { (mode, label) ->
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    onClick = {
-                        onSetBlendMode(clip.id, mode)
-                        blendExpanded = false
-                    },
+        Text("${formatFixed(speedValue, 2)}x", style = MaterialTheme.typography.labelSmall)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            speedPresets.forEach { (factor, label) ->
+                AssistChip(
+                    onClick = { onSetSpeed(clip.id, factor) },
+                    label = { Text(label) },
                 )
             }
         }
-    }
 
-    Spacer(Modifier.height(16.dp))
-
-    Text("Ken Burns", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        kenBurnsPresets.forEach { preset ->
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Speed curve",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            speedCurvePresets.forEach { preset ->
+                AssistChip(
+                    onClick = { onApplySpeedCurve(clip.id, preset) },
+                    label = { Text(preset.label) },
+                )
+            }
             AssistChip(
-                onClick = { onApplyKenBurns(clip.id, preset) },
-                label = { Text(preset.label) },
+                onClick = { onApplySpeedCurve(clip.id, null) },
+                label = { Text("None") },
             )
         }
-        AssistChip(
-            onClick = { onApplyKenBurns(clip.id, randomKenBurnsPreset()) },
-            label = { Text("Random") },
+
+        Spacer(Modifier.height(16.dp))
+
+    }
+    if (sectionMatches("volume audio gain loudness")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Volume", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            KeyframeToggle(KeyframeParams.VOLUME, clip, clipOffsetUs, onAddKeyframe)
+        }
+        var volumeValue by remember(clipVolume) { mutableFloatStateOf(clipVolume) }
+        Slider(
+            value = volumeValue,
+            onValueChange = { volumeValue = it },
+            onValueChangeFinished = { onSetVolume(clip.id, volumeValue) },
+            valueRange = 0f..2f,
+            steps = 19,
         )
+        Text(paramDefOrUnknown(KeyframeParams.VOLUME).format(volumeValue), style = MaterialTheme.typography.labelSmall)
+
+        Spacer(Modifier.height(16.dp))
+
     }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(onClick = { onFitToCanvas(clip.id, false) }) {
-            Text("Fit")
+    if (sectionMatches("opacity alpha transparency")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Opacity", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            KeyframeToggle(KeyframeParams.OPACITY, clip, clipOffsetUs, onAddKeyframe)
         }
-        TextButton(onClick = { onFitToCanvas(clip.id, true) }) {
-            Text("Fill")
-        }
-        TextButton(
-            onClick = { onAutoReframe(clip.id) },
-            enabled = !autoReframeRunning && !stabilizeRunning && !removeSilenceRunning && !maskTrackRunning,
-        ) {
-            Text("Auto reframe")
-        }
-        TextButton(
-            onClick = { onStabilize(clip.id) },
-            enabled = !stabilizeRunning && !autoReframeRunning && !removeSilenceRunning && !maskTrackRunning,
-        ) {
-            Text("Stabilize")
-        }
-        TextButton(
-            onClick = { onRemoveSilence(clip.id) },
-            enabled = !removeSilenceRunning && !autoReframeRunning && !stabilizeRunning && !maskTrackRunning,
-        ) {
-            Text("Remove silence")
-        }
-        TextButton(
-            onClick = { showFreezeDialog = true },
-            enabled = freezeEnabled,
-        ) {
-            Text("Freeze")
-        }
+        var opacityValue by remember(clipOpacity) { mutableFloatStateOf(clipOpacity) }
+        Slider(
+            value = opacityValue,
+            onValueChange = { opacityValue = it },
+            onValueChangeFinished = { onSetOpacity(clip.id, opacityValue) },
+            valueRange = 0f..1f,
+        )
+        Text(paramDefOrUnknown(KeyframeParams.OPACITY).format(opacityValue), style = MaterialTheme.typography.labelSmall)
+
+        Spacer(Modifier.height(16.dp))
+
     }
-    if (showFreezeDialog) {
-        AlertDialog(
-            onDismissRequest = { showFreezeDialog = false },
-            title = { Text("Freeze frame") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Hold the frame at the playhead for:")
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        (1..5).forEach { seconds ->
-                            FilterChip(
-                                selected = freezeSeconds == seconds.toFloat(),
-                                onClick = { freezeSeconds = seconds.toFloat() },
-                                label = { Text("${seconds}s") },
-                            )
+    if (sectionMatches("filter effects transform scale crop rotate flip blur sharpen vignette grain posterize mosaic chroma lut color grade brightness contrast saturation hue grayscale duotone canvas background sepia")) {
+        Text("Filters", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
+
+        VideoFilterStack(
+            clip = clip,
+            filters = clipFilters,
+            clipOffsetUs = clipOffsetUs,
+            onAddFilter = onAddFilter,
+            onRemoveFilter = onRemoveFilter,
+            onApplyFilterToAll = onApplyFilterToAll,
+            onUpdateFilterParams = onUpdateFilterParams,
+            onReplaceFilter = onReplaceFilter,
+            onToggleFilterEnabled = onToggleFilterEnabled,
+            onMoveFilter = onMoveFilter,
+            onAddKeyframe = onAddKeyframe,
+        )
+
+        Spacer(Modifier.height(16.dp))
+    }
+    if (sectionMatches("fit fill auto reframe stabilize ken burns pan zoom framing freeze silence remove")) {
+        Text("Ken Burns", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            kenBurnsPresets.forEach { preset ->
+                AssistChip(
+                    onClick = { onApplyKenBurns(clip.id, preset) },
+                    label = { Text(preset.label) },
+                )
+            }
+            AssistChip(
+                onClick = { onApplyKenBurns(clip.id, randomKenBurnsPreset()) },
+                label = { Text("Random") },
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextButton(onClick = { onFitToCanvas(clip.id, false) }) {
+                Text("Fit")
+            }
+            TextButton(onClick = { onFitToCanvas(clip.id, true) }) {
+                Text("Fill")
+            }
+            TextButton(
+                onClick = { onAutoReframe(clip.id) },
+                enabled = !autoReframeRunning && !stabilizeRunning && !removeSilenceRunning && !maskTrackRunning,
+            ) {
+                Text("Auto reframe")
+            }
+            TextButton(
+                onClick = { onStabilize(clip.id) },
+                enabled = !stabilizeRunning && !autoReframeRunning && !removeSilenceRunning && !maskTrackRunning,
+            ) {
+                Text("Stabilize")
+            }
+            TextButton(
+                onClick = { onRemoveSilence(clip.id) },
+                enabled = !removeSilenceRunning && !autoReframeRunning && !stabilizeRunning && !maskTrackRunning,
+            ) {
+                Text("Remove silence")
+            }
+            TextButton(
+                onClick = { showFreezeDialog = true },
+                enabled = freezeEnabled,
+            ) {
+                Text("Freeze")
+            }
+        }
+        if (showFreezeDialog) {
+            AlertDialog(
+                onDismissRequest = { showFreezeDialog = false },
+                title = { Text("Freeze frame") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Hold the frame at the playhead for:")
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            (1..5).forEach { seconds ->
+                                FilterChip(
+                                    selected = freezeSeconds == seconds.toFloat(),
+                                    onClick = { freezeSeconds = seconds.toFloat() },
+                                    label = { Text("${seconds}s") },
+                                )
+                            }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showFreezeDialog = false
-                        onFreezeFrame(clip.id, freezeSeconds)
-                    },
-                ) {
-                    Text("Freeze")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFreezeDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showFreezeDialog = false
+                            onFreezeFrame(clip.id, freezeSeconds)
+                        },
+                    ) {
+                        Text("Freeze")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showFreezeDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+
     }
+    if (sectionMatches("transition fade crossfade in out")) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val hasFadeIn = clip.transitionIn?.kind == RustTransitionKind.CrossFade
+            AssistChip(
+                onClick = {
+                    onSetTransitionIn(
+                        clip.id,
+                        if (hasFadeIn) null
+                        else RustTransitionSnapshot(RustTransitionKind.CrossFade, 500_000L),
+                    )
+                },
+                label = { Text(if (hasFadeIn) "Remove fade in" else "Fade in from black") },
+            )
+            val hasFadeOut = clip.transitionOut?.kind == RustTransitionKind.CrossFade
+            AssistChip(
+                onClick = {
+                    onSetTransitionOut(
+                        clip.id,
+                        if (hasFadeOut) null
+                        else RustTransitionSnapshot(RustTransitionKind.CrossFade, 500_000L),
+                    )
+                },
+                label = { Text(if (hasFadeOut) "Remove fade out" else "Fade out to black") },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        FadeTransitionsPair(
+            transitionIn = clip.transitionIn,
+            transitionOut = clip.transitionOut,
+            onSetTransitionIn = { onSetTransitionIn(clip.id, it) },
+            onSetTransitionOut = { onSetTransitionOut(clip.id, it) },
+            options = videoTransitionOptions,
+            durationRange = 0.1f..2f,
+            durationSteps = 18,
+            inLabel = "Transition In",
+            outLabel = "Transition Out",
+            inDescription = "Controls how this clip enters. Adds a fade effect to the start of this clip and the end of the previous clip.",
+            outDescription = "Controls how this clip exits. Adds a fade effect to the end of this clip and the start of the next clip.",
+        )
+        clip.transitionIn?.let { transition ->
+            TextButton(onClick = { onApplyTransitionToAll(transition.kind, transition.duration) }) {
+                Text("Apply to all cuts")
+            }
+        }
 
-    Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(16.dp))
 
-    Text("Filters", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
+    }
+    if (sectionMatches("blend mode blendmode normal multiply screen overlay dissolve")) {
+        Text("Blend", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
+        var blendExpanded by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton(onClick = { blendExpanded = true }) {
+                Text(blendModeLabel(clip.blendMode))
+            }
+            DropdownMenu(expanded = blendExpanded, onDismissRequest = { blendExpanded = false }) {
+                blendModeOptions.forEach { (mode, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = {
+                            onSetBlendMode(clip.id, mode)
+                            blendExpanded = false
+                        },
+                    )
+                }
+            }
+        }
 
-    VideoFilterStack(
-        clip = clip,
-        filters = clipFilters,
-        clipOffsetUs = clipOffsetUs,
-        onAddFilter = onAddFilter,
-        onRemoveFilter = onRemoveFilter,
-        onApplyFilterToAll = onApplyFilterToAll,
-        onUpdateFilterParams = onUpdateFilterParams,
-        onReplaceFilter = onReplaceFilter,
-        onToggleFilterEnabled = onToggleFilterEnabled,
-        onMoveFilter = onMoveFilter,
-        onAddKeyframe = onAddKeyframe,
-    )
+        Spacer(Modifier.height(16.dp))
 
-    Spacer(Modifier.height(16.dp))
-    Text("Masks", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
-    MasksSection(
-        clipId = clip.id,
-        clip = clip,
-        clipOffsetUs = clipOffsetUs,
-        masks = kind.masks,
-        onAddMask = { mask -> onAddMask(clip.id, mask) },
-        onRemoveMask = { index -> onRemoveMask(clip.id, index) },
-        onUpdateMask = { index, mask -> onUpdateMask(clip.id, index, mask) },
-        onSetMaskEnabled = { index, enabled -> onSetMaskEnabled(clip.id, index, enabled) },
-        onAddKeyframe = onAddKeyframe,
-        onTrackMask = { index -> onTrackMask(clip.id, index) },
-        trackEnabled = trackEnabled,
-    )
+    }
+    if (sectionMatches("mask alpha matte shape")) {
+        Text("Masks", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
+        MasksSection(
+            clipId = clip.id,
+            clip = clip,
+            clipOffsetUs = clipOffsetUs,
+            masks = kind.masks,
+            onAddMask = { mask -> onAddMask(clip.id, mask) },
+            onRemoveMask = { index -> onRemoveMask(clip.id, index) },
+            onUpdateMask = { index, mask -> onUpdateMask(clip.id, index, mask) },
+            onSetMaskEnabled = { index, enabled -> onSetMaskEnabled(clip.id, index, enabled) },
+            onAddKeyframe = onAddKeyframe,
+            onTrackMask = { index -> onTrackMask(clip.id, index) },
+            trackEnabled = trackEnabled,
+        )
 
-    KeyframeSection(
-        clip = clip,
-        playheadMs = playheadMs,
-        onAddKeyframe = onAddKeyframe,
-        onRemoveKeyframe = onRemoveKeyframe,
-        onUpdateKeyframe = onUpdateKeyframe,
-    )
+    }
+    if (sectionMatches("keyframe animation curve")) {
+        KeyframeSection(
+            clip = clip,
+            playheadMs = playheadMs,
+            onAddKeyframe = onAddKeyframe,
+            onRemoveKeyframe = onRemoveKeyframe,
+            onUpdateKeyframe = onUpdateKeyframe,
+        )    }
+
 }
 
 @Composable
@@ -729,42 +777,11 @@ private fun VideoFilterStack(
         }
     }
 
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        AssistChip(
-            onClick = { expanded = true },
-            label = { Text("+ Add Filter") },
-        )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            addableFilters.forEach { filter ->
-                DropdownMenuItem(
-                    text = { Text(filter.displayName()) },
-                    onClick = {
-                        onAddFilter(clip.id, RustVideoEffectSnapshot(filter = filter, enabled = true))
-                        expanded = false
-                    },
-                )
-            }
-            DropdownMenuItem(
-                text = { Text("LUT") },
-                onClick = {
-                    lutTarget = null
-                    expanded = false
-                    lutPicker.launch()
-                },
-            )
-        }
-    }
-
-    lutPickError?.let { message ->
-        Spacer(Modifier.height(4.dp))
-        Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-    }
-
     filters.forEachIndexed { index, effect ->
         val filter = effect.filter
         val def = filterDefByType(filter) ?: return@forEachIndexed
         def.properties.forEach { prop ->
+            if (filter is RustTransformFilterSnapshot && prop.paramKey == "scale") return@forEach
             val animParamKey = KeyframeParams.filterParam(index, prop.keyframeSuffix)
             val currentVal = readFilterProperty(filter, prop.paramKey)
             Spacer(Modifier.height(8.dp))
@@ -785,6 +802,58 @@ private fun VideoFilterStack(
                 },
                 valueRange = prop.range,
                 steps = prop.steps,
+            )
+        }
+    }
+
+    filters.forEachIndexed { index, effect ->
+        val transform = effect.filter as? RustTransformFilterSnapshot ?: return@forEachIndexed
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Uniform scale", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            Switch(
+                checked = transform.scaleY == null,
+                onCheckedChange = { uniform ->
+                    if (uniform) {
+                        onReplaceFilter(clip.id, index, transform.copy(scaleY = null))
+                    } else {
+                        onReplaceFilter(clip.id, index, transform.copy(scaleY = transform.scale))
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                (if (transform.scaleY == null) "Scale" else "Scale X") + ": ${formatFixed(transform.scale, 2)}",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f),
+            )
+            KeyframeToggle(KeyframeParams.filterParam(index, "scale"), clip, clipOffsetUs, onAddKeyframe)
+        }
+        var scaleXValue by remember(transform.scale) { mutableFloatStateOf(transform.scale) }
+        Slider(
+            value = scaleXValue,
+            onValueChange = { scaleXValue = it },
+            onValueChangeFinished = {
+                onUpdateFilterParams(clip.id, index, mapOf("scale" to scaleXValue))
+            },
+            valueRange = 0.5f..3f,
+            steps = 24,
+        )
+        val scaleY = transform.scaleY
+        if (scaleY != null) {
+            Spacer(Modifier.height(4.dp))
+            Text("Scale Y: ${formatFixed(scaleY, 2)}", style = MaterialTheme.typography.labelSmall)
+            var scaleYValue by remember(scaleY) { mutableFloatStateOf(scaleY) }
+            Slider(
+                value = scaleYValue,
+                onValueChange = { scaleYValue = it },
+                onValueChangeFinished = {
+                    onUpdateFilterParams(clip.id, index, mapOf("scale_y" to scaleYValue))
+                },
+                valueRange = 0.5f..3f,
+                steps = 24,
             )
         }
     }
@@ -954,6 +1023,38 @@ private fun VideoFilterStack(
             Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         }
     }
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(
+            onClick = { expanded = true },
+            label = { Text("+ Add Filter") },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            addableFilters.forEach { filter ->
+                DropdownMenuItem(
+                    text = { Text(filter.displayName()) },
+                    onClick = {
+                        onAddFilter(clip.id, RustVideoEffectSnapshot(filter = filter, enabled = true))
+                        expanded = false
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("LUT") },
+                onClick = {
+                    lutTarget = null
+                    expanded = false
+                    lutPicker.launch()
+                },
+            )
+        }
+    }
+
+    lutPickError?.let { message ->
+        Spacer(Modifier.height(4.dp))
+        Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+    }
+
 }
 
 @Composable
@@ -961,6 +1062,7 @@ private fun AdjustmentClipProperties(
     clip: RustClipSnapshot,
     kind: RustAdjustmentClipKind,
     playheadMs: Long = 0L,
+    searchQuery: String = "",
     onAddFilter: (String, RustVideoEffectSnapshot) -> Unit,
     onRemoveFilter: (String, Int) -> Unit,
     onApplyFilterToAll: (String, Int) -> Unit = { _, _ -> },
@@ -977,6 +1079,10 @@ private fun AdjustmentClipProperties(
     onUpdateKeyframe: (String, Int, RustKeyframe) -> Unit = { _, _, _ -> },
 ) {
     val clipOffsetUs = (playheadMs * 1000L - clip.timelineStartUs).coerceIn(0L, clip.timelineDurationUs)
+    fun sectionMatches(keywords: String): Boolean {
+        val q = searchQuery.trim().lowercase()
+        return q.isEmpty() || keywords.contains(q)
+    }
 
     Text("Adjustment layer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(4.dp))
@@ -996,48 +1102,54 @@ private fun AdjustmentClipProperties(
 
     Spacer(Modifier.height(16.dp))
 
-    Text("Filters", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
+    if (sectionMatches("filter effects transform scale crop rotate flip blur sharpen vignette grain posterize mosaic chroma lut color grade brightness contrast saturation hue grayscale duotone adjustment")) {
+        Text("Filters", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
 
-    VideoFilterStack(
-        clip = clip,
-        filters = kind.filters,
-        clipOffsetUs = clipOffsetUs,
-        onAddFilter = onAddFilter,
-        onRemoveFilter = onRemoveFilter,
-        onApplyFilterToAll = onApplyFilterToAll,
-        onUpdateFilterParams = onUpdateFilterParams,
-        onReplaceFilter = onReplaceFilter,
-        onToggleFilterEnabled = onToggleFilterEnabled,
-        onMoveFilter = onMoveFilter,
-        onAddKeyframe = onAddKeyframe,
-        addableFilters = adjustmentLayerFilters(),
-    )
+        VideoFilterStack(
+            clip = clip,
+            filters = kind.filters,
+            clipOffsetUs = clipOffsetUs,
+            onAddFilter = onAddFilter,
+            onRemoveFilter = onRemoveFilter,
+            onApplyFilterToAll = onApplyFilterToAll,
+            onUpdateFilterParams = onUpdateFilterParams,
+            onReplaceFilter = onReplaceFilter,
+            onToggleFilterEnabled = onToggleFilterEnabled,
+            onMoveFilter = onMoveFilter,
+            onAddKeyframe = onAddKeyframe,
+            addableFilters = adjustmentLayerFilters(),
+        )
 
-    Spacer(Modifier.height(16.dp))
-    Text("Masks", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
-    MasksSection(
-        clipId = clip.id,
-        clip = clip,
-        clipOffsetUs = clipOffsetUs,
-        masks = kind.masks,
-        onAddMask = { mask -> onAddMask(clip.id, mask) },
-        onRemoveMask = { index -> onRemoveMask(clip.id, index) },
-        onUpdateMask = { index, mask -> onUpdateMask(clip.id, index, mask) },
-        onSetMaskEnabled = { index, enabled -> onSetMaskEnabled(clip.id, index, enabled) },
-        onAddKeyframe = onAddKeyframe,
-        onTrackMask = {},
-        trackEnabled = false,
-    )
+        Spacer(Modifier.height(16.dp))
+    }
+    if (sectionMatches("mask alpha matte shape")) {
+        Text("Masks", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
+        MasksSection(
+            clipId = clip.id,
+            clip = clip,
+            clipOffsetUs = clipOffsetUs,
+            masks = kind.masks,
+            onAddMask = { mask -> onAddMask(clip.id, mask) },
+            onRemoveMask = { index -> onRemoveMask(clip.id, index) },
+            onUpdateMask = { index, mask -> onUpdateMask(clip.id, index, mask) },
+            onSetMaskEnabled = { index, enabled -> onSetMaskEnabled(clip.id, index, enabled) },
+            onAddKeyframe = onAddKeyframe,
+            onTrackMask = {},
+            trackEnabled = false,
+        )
 
-    KeyframeSection(
-        clip = clip,
-        playheadMs = playheadMs,
-        onAddKeyframe = onAddKeyframe,
-        onRemoveKeyframe = onRemoveKeyframe,
-        onUpdateKeyframe = onUpdateKeyframe,
-    )
+    }
+    if (sectionMatches("keyframe animation curve")) {
+        KeyframeSection(
+            clip = clip,
+            playheadMs = playheadMs,
+            onAddKeyframe = onAddKeyframe,
+            onRemoveKeyframe = onRemoveKeyframe,
+            onUpdateKeyframe = onUpdateKeyframe,
+        )    }
+
 }
 
 private fun adjustmentLayerFilters(): List<RustVideoFilterSnapshot> =
@@ -1050,6 +1162,7 @@ private fun AudioClipProperties(
     clip: RustClipSnapshot,
     kind: RustAudioClipKind,
     playheadMs: Long = 0L,
+    searchQuery: String = "",
     onSetVolume: (String, Float) -> Unit,
     onAddAudioFilter: (String, RustAudioFilterSnapshot) -> Unit,
     onRemoveAudioFilter: (String, Int) -> Unit,
@@ -1062,293 +1175,303 @@ private fun AudioClipProperties(
     val clipOffsetUs = (playheadMs * 1000L - clip.timelineStartUs).coerceIn(0L, clip.timelineDurationUs)
     val clipVolume = clip.volume
     val audioFilters = kind.filters
+    fun sectionMatches(keywords: String): Boolean {
+        val q = searchQuery.trim().lowercase()
+        return q.isEmpty() || keywords.contains(q)
+    }
 
     Text("Audio Clip", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(8.dp))
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Volume", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-        KeyframeToggle(KeyframeParams.VOLUME, clip, clipOffsetUs, onAddKeyframe)
-    }
-    var volumeValue by remember(clipVolume) { mutableFloatStateOf(clipVolume) }
-    Slider(
-        value = volumeValue,
-        onValueChange = { volumeValue = it },
-        onValueChangeFinished = { onSetVolume(clip.id, volumeValue) },
-        valueRange = 0f..2f,
-        steps = 19,
-    )
-    Text(paramDefOrUnknown(KeyframeParams.VOLUME).format(volumeValue), style = MaterialTheme.typography.labelSmall)
-
-    Spacer(Modifier.height(16.dp))
-    Text("Audio Filters", style = MaterialTheme.typography.labelMedium)
-    Spacer(Modifier.height(4.dp))
-
-    var audioFilterExpanded by remember { mutableStateOf(false) }
-    Box {
-        AssistChip(
-            onClick = { audioFilterExpanded = true },
-            label = { Text("+ Add Audio Filter") },
+    if (sectionMatches("volume audio gain loudness")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Volume", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            KeyframeToggle(KeyframeParams.VOLUME, clip, clipOffsetUs, onAddKeyframe)
+        }
+        var volumeValue by remember(clipVolume) { mutableFloatStateOf(clipVolume) }
+        Slider(
+            value = volumeValue,
+            onValueChange = { volumeValue = it },
+            onValueChangeFinished = { onSetVolume(clip.id, volumeValue) },
+            valueRange = 0f..2f,
+            steps = 19,
         )
-        DropdownMenu(expanded = audioFilterExpanded, onDismissRequest = { audioFilterExpanded = false }) {
-            DropdownMenuItem(
-                text = { Text("Fade In") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustFadeInAudioFilterSnapshot(500_000L))
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Fade Out") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustFadeOutAudioFilterSnapshot(500_000L))
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Normalize") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustNormalizeAudioFilterSnapshot)
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Reverse") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustReverseAudioFilterSnapshot)
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Equalizer") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustEqualizerAudioFilterSnapshot())
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Reverb") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustReverbAudioFilterSnapshot())
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Ducking") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustDuckingAudioFilterSnapshot())
-                    audioFilterExpanded = false
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Denoise") },
-                onClick = {
-                    onAddAudioFilter(clip.id, RustDenoiseAudioFilterSnapshot())
-                    audioFilterExpanded = false
-                },
-            )
-        }
-    }
+        Text(paramDefOrUnknown(KeyframeParams.VOLUME).format(volumeValue), style = MaterialTheme.typography.labelSmall)
 
-    audioFilters.forEachIndexed { index, filter ->
-        when (filter) {
-            is RustFadeInAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Text("Fade In", style = MaterialTheme.typography.labelSmall)
-                var fadeInValue by remember(filter.durationUs) { mutableFloatStateOf(filter.durationUs / 1_000_000f) }
-                Slider(
-                    value = fadeInValue,
-                    onValueChange = { fadeInValue = it },
-                    onValueChangeFinished = {
-                        onUpdateAudioFilterDuration(clip.id, index, (fadeInValue * 1_000_000L).toLong())
+        Spacer(Modifier.height(16.dp))
+    }
+    if (sectionMatches("audio filter fade normalize reverse equalizer reverb ducking denoise effects")) {
+        Text("Audio Filters", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(4.dp))
+
+        var audioFilterExpanded by remember { mutableStateOf(false) }
+        Box {
+            AssistChip(
+                onClick = { audioFilterExpanded = true },
+                label = { Text("+ Add Audio Filter") },
+            )
+            DropdownMenu(expanded = audioFilterExpanded, onDismissRequest = { audioFilterExpanded = false }) {
+                DropdownMenuItem(
+                    text = { Text("Fade In") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustFadeInAudioFilterSnapshot(500_000L))
+                        audioFilterExpanded = false
                     },
-                    valueRange = 0f..3f,
-                    steps = 29,
                 )
-                Text("${formatFixed(fadeInValue, 1)}s", style = MaterialTheme.typography.labelSmall)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-            is RustFadeOutAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Text("Fade Out", style = MaterialTheme.typography.labelSmall)
-                var fadeOutValue by remember(filter.durationUs) { mutableFloatStateOf(filter.durationUs / 1_000_000f) }
-                Slider(
-                    value = fadeOutValue,
-                    onValueChange = { fadeOutValue = it },
-                    onValueChangeFinished = {
-                        onUpdateAudioFilterDuration(clip.id, index, (fadeOutValue * 1_000_000L).toLong())
+                DropdownMenuItem(
+                    text = { Text("Fade Out") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustFadeOutAudioFilterSnapshot(500_000L))
+                        audioFilterExpanded = false
                     },
-                    valueRange = 0f..3f,
-                    steps = 29,
                 )
-                Text("${formatFixed(fadeOutValue, 1)}s", style = MaterialTheme.typography.labelSmall)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
-                    }
-                }
+                DropdownMenuItem(
+                    text = { Text("Normalize") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustNormalizeAudioFilterSnapshot)
+                        audioFilterExpanded = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Reverse") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustReverseAudioFilterSnapshot)
+                        audioFilterExpanded = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Equalizer") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustEqualizerAudioFilterSnapshot())
+                        audioFilterExpanded = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Reverb") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustReverbAudioFilterSnapshot())
+                        audioFilterExpanded = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Ducking") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustDuckingAudioFilterSnapshot())
+                        audioFilterExpanded = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Denoise") },
+                    onClick = {
+                        onAddAudioFilter(clip.id, RustDenoiseAudioFilterSnapshot())
+                        audioFilterExpanded = false
+                    },
+                )
             }
-            is RustNormalizeAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Normalize", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-            is RustReverseAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Reverse", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-            is RustEqualizerAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Equalizer", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
-                    }
-                }
-                var eqExpanded by remember(filter) { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(onClick = { eqExpanded = true }) {
-                        Text(eqPresetLabel(filter.preset))
-                    }
-                    DropdownMenu(expanded = eqExpanded, onDismissRequest = { eqExpanded = false }) {
-                        eqPresetOptions.forEach { (preset, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                onClick = {
-                                    onReplaceAudioFilter(clip.id, index, filter.copy(preset = preset))
-                                    eqExpanded = false
-                                },
-                            )
+        }
+
+        audioFilters.forEachIndexed { index, filter ->
+            when (filter) {
+                is RustFadeInAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Fade In", style = MaterialTheme.typography.labelSmall)
+                    var fadeInValue by remember(filter.durationUs) { mutableFloatStateOf(filter.durationUs / 1_000_000f) }
+                    Slider(
+                        value = fadeInValue,
+                        onValueChange = { fadeInValue = it },
+                        onValueChangeFinished = {
+                            onUpdateAudioFilterDuration(clip.id, index, (fadeInValue * 1_000_000L).toLong())
+                        },
+                        valueRange = 0f..3f,
+                        steps = 29,
+                    )
+                    Text("${formatFixed(fadeInValue, 1)}s", style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-            }
-            is RustReverbAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Reverb", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
-                    }
-                }
-                var reverbExpanded by remember(filter) { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(onClick = { reverbExpanded = true }) {
-                        Text(reverbPresetLabel(filter.preset))
-                    }
-                    DropdownMenu(expanded = reverbExpanded, onDismissRequest = { reverbExpanded = false }) {
-                        reverbPresetOptions.forEach { (preset, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                onClick = {
-                                    onReplaceAudioFilter(clip.id, index, filter.copy(preset = preset))
-                                    reverbExpanded = false
-                                },
-                            )
+                is RustFadeOutAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Fade Out", style = MaterialTheme.typography.labelSmall)
+                    var fadeOutValue by remember(filter.durationUs) { mutableFloatStateOf(filter.durationUs / 1_000_000f) }
+                    Slider(
+                        value = fadeOutValue,
+                        onValueChange = { fadeOutValue = it },
+                        onValueChangeFinished = {
+                            onUpdateAudioFilterDuration(clip.id, index, (fadeOutValue * 1_000_000L).toLong())
+                        },
+                        valueRange = 0f..3f,
+                        steps = 29,
+                    )
+                    Text("${formatFixed(fadeOutValue, 1)}s", style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-            }
-            is RustDuckingAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Ducking", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                is RustNormalizeAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Normalize", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
-                Text("Lowers by ${(filter.amount * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                var duckAmount by remember(filter) { mutableFloatStateOf(filter.amount) }
-                Slider(
-                    value = duckAmount,
-                    onValueChange = { duckAmount = it },
-                    onValueChangeFinished = {
-                        onReplaceAudioFilter(clip.id, index, filter.copy(amount = duckAmount))
-                    },
-                    valueRange = 0f..1f,
-                )
-                Text("Release ${filter.releaseMs}ms", style = MaterialTheme.typography.labelSmall)
-                var duckRelease by remember(filter) { mutableFloatStateOf(filter.releaseMs / 1000f) }
-                Slider(
-                    value = duckRelease,
-                    onValueChange = { duckRelease = it },
-                    onValueChangeFinished = {
-                        onReplaceAudioFilter(
-                            clip.id, index,
-                            filter.copy(releaseMs = (duckRelease * 1000f).toLong()),
-                        )
-                    },
-                    valueRange = 0.05f..2f,
-                    steps = 38,
-                )
-            }
-            is RustDenoiseAudioFilterSnapshot -> {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Denoise", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                is RustReverseAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Reverse", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
-                Text("Reduces by ${(filter.amount * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                var denoiseAmount by remember(filter) { mutableFloatStateOf(filter.amount) }
-                Slider(
-                    value = denoiseAmount,
-                    onValueChange = { denoiseAmount = it },
-                    onValueChangeFinished = {
-                        onReplaceAudioFilter(clip.id, index, filter.copy(amount = denoiseAmount))
-                    },
-                    valueRange = 0f..1f,
-                )
+                is RustEqualizerAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Equalizer", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    var eqExpanded by remember(filter) { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(onClick = { eqExpanded = true }) {
+                            Text(eqPresetLabel(filter.preset))
+                        }
+                        DropdownMenu(expanded = eqExpanded, onDismissRequest = { eqExpanded = false }) {
+                            eqPresetOptions.forEach { (preset, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        onReplaceAudioFilter(clip.id, index, filter.copy(preset = preset))
+                                        eqExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                is RustReverbAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Reverb", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    var reverbExpanded by remember(filter) { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(onClick = { reverbExpanded = true }) {
+                            Text(reverbPresetLabel(filter.preset))
+                        }
+                        DropdownMenu(expanded = reverbExpanded, onDismissRequest = { reverbExpanded = false }) {
+                            reverbPresetOptions.forEach { (preset, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        onReplaceAudioFilter(clip.id, index, filter.copy(preset = preset))
+                                        reverbExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                is RustDuckingAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Ducking", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Text("Lowers by ${(filter.amount * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    var duckAmount by remember(filter) { mutableFloatStateOf(filter.amount) }
+                    Slider(
+                        value = duckAmount,
+                        onValueChange = { duckAmount = it },
+                        onValueChangeFinished = {
+                            onReplaceAudioFilter(clip.id, index, filter.copy(amount = duckAmount))
+                        },
+                        valueRange = 0f..1f,
+                    )
+                    Text("Release ${filter.releaseMs}ms", style = MaterialTheme.typography.labelSmall)
+                    var duckRelease by remember(filter) { mutableFloatStateOf(filter.releaseMs / 1000f) }
+                    Slider(
+                        value = duckRelease,
+                        onValueChange = { duckRelease = it },
+                        onValueChangeFinished = {
+                            onReplaceAudioFilter(
+                                clip.id, index,
+                                filter.copy(releaseMs = (duckRelease * 1000f).toLong()),
+                            )
+                        },
+                        valueRange = 0.05f..2f,
+                        steps = 38,
+                    )
+                }
+                is RustDenoiseAudioFilterSnapshot -> {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Denoise", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onRemoveAudioFilter(clip.id, index) }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(Res.string.common_remove), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Text("Reduces by ${(filter.amount * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    var denoiseAmount by remember(filter) { mutableFloatStateOf(filter.amount) }
+                    Slider(
+                        value = denoiseAmount,
+                        onValueChange = { denoiseAmount = it },
+                        onValueChangeFinished = {
+                            onReplaceAudioFilter(clip.id, index, filter.copy(amount = denoiseAmount))
+                        },
+                        valueRange = 0f..1f,
+                    )
+                }
+                else -> { }
             }
-            else -> { }
         }
-    }
 
-    KeyframeSection(
-        clip = clip,
-        playheadMs = playheadMs,
-        onAddKeyframe = onAddKeyframe,
-        onRemoveKeyframe = onRemoveKeyframe,
-        onUpdateKeyframe = onUpdateKeyframe,
-    )
+    }
+    if (sectionMatches("keyframe animation curve")) {
+        KeyframeSection(
+            clip = clip,
+            playheadMs = playheadMs,
+            onAddKeyframe = onAddKeyframe,
+            onRemoveKeyframe = onRemoveKeyframe,
+            onUpdateKeyframe = onUpdateKeyframe,
+        )    }
+
 }
 
 @Composable
