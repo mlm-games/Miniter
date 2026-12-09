@@ -250,6 +250,12 @@ pub fn apply(state: &mut EditorState, cmd: EditCommand) -> Result<EditCommand, A
 
         EditCommand::SlipClip { clip_id, delta_us } => apply_slip_clip(state, clip_id, delta_us),
 
+        EditCommand::RollClip {
+            left_id,
+            right_id,
+            delta_us,
+        } => apply_roll_clip(state, left_id, right_id, delta_us),
+
         EditCommand::SplitClip {
             clip_id,
             at,
@@ -1086,6 +1092,92 @@ fn apply_trim_clip_end(
     Ok(EditCommand::TrimClipEnd {
         clip_id,
         new_duration: original.timeline_duration,
+    })
+}
+
+fn apply_roll_clip(
+    state: &mut EditorState,
+    left_id: ClipId,
+    right_id: ClipId,
+    delta_us: i64,
+) -> Result<EditCommand, ApplyError> {
+    let (track_idx, left_idx) = find_clip_location(state, left_id)?;
+    let (right_track_idx, right_idx) = find_clip_location(state, right_id)?;
+    if track_idx != right_track_idx {
+        return Err(ApplyError::InvalidCommand(
+            "Roll needs both clips on one track".into(),
+        ));
+    }
+    let left = state.project.timeline.tracks[track_idx].clips[left_idx].clone();
+    let right = state.project.timeline.tracks[track_idx].clips[right_idx].clone();
+    if left.timeline_end() != right.timeline_start {
+        return Err(ApplyError::InvalidCommand(
+            "Roll needs two clips that touch at one cut".into(),
+        ));
+    }
+
+    let media_backed = |c: &Clip| matches!(c.kind, ClipKind::Video(_) | ClipKind::Audio(_));
+    let mut lo = 1 - left.timeline_duration.as_micros();
+    let mut hi = right.timeline_duration.as_micros() - 1;
+    if media_backed(&left) && left.source_total_duration.as_micros() > left.source_end.as_micros() {
+        hi = hi.min(left.local_offset_at_source_offset(
+            left.source_total_duration.as_micros() - left.source_end.as_micros(),
+        ));
+    }
+    if media_backed(&right) && right.source_start.as_micros() > 0 {
+        lo = lo.max(-right.local_offset_at_source_offset(right.source_start.as_micros()));
+    }
+    if lo > hi {
+        return Err(ApplyError::InvalidCommand(
+            "No room to roll this cut".into(),
+        ));
+    }
+    let applied_us = delta_us.clamp(lo, hi);
+
+    let mut new_left = left.clone();
+    new_left.timeline_duration =
+        MediaDuration::from_micros((left.timeline_duration.as_micros() + applied_us).max(1));
+    new_left.source_end = MediaDuration::from_micros(
+        left.source_start.as_micros()
+            + left.source_offset_at(new_left.timeline_duration),
+    );
+
+    let right_rate = initial_speed_rate(&right);
+    let advanced_us = if applied_us >= 0 {
+        right.source_offset_at(MediaDuration::from_micros(applied_us))
+    } else {
+        scale_us_round(applied_us, right_rate)
+    };
+    let mut new_source_start =
+        (right.source_start.as_micros() + advanced_us).clamp(0, i64::MAX);
+    if new_source_start >= right.source_end.as_micros() {
+        new_source_start = right.source_end.as_micros().saturating_sub(1);
+    }
+    let mut new_right = right.clone();
+    new_right.timeline_start = Timestamp(right.timeline_start.0 + applied_us);
+    new_right.source_start = MediaDuration::from_micros(new_source_start.max(0));
+    new_right.keyframes = rebase_keyframes(&right.keyframes, applied_us);
+    new_right.timeline_duration = timeline_duration_for_clip(
+        &new_right,
+        new_right.source_start,
+        new_right.source_end,
+    )?;
+
+    for updated in [&new_left, &new_right] {
+        ensure_positive_duration(updated.timeline_duration)?;
+        if media_backed(updated) {
+            ensure_clip_source_bounds(updated)?;
+        }
+    }
+
+    let track = &mut state.project.timeline.tracks[track_idx];
+    track.clips[left_idx] = new_left;
+    track.clips[right_idx] = new_right;
+
+    Ok(EditCommand::RollClip {
+        left_id,
+        right_id,
+        delta_us: -applied_us,
     })
 }
 
@@ -2474,6 +2566,88 @@ mod tests {
 
         let clip = &state.project.timeline.tracks[0].clips[0];
         assert_eq!(clip.opacity, 1.0);
+    }
+
+    fn roll_pair() -> (EditorState, ClipId, ClipId) {
+        let mut track = Track::new(TrackKind::Video, "Video 1");
+        let mut left = video_clip(0, 5_000_000);
+        left.source_total_duration = MediaDuration::from_micros(10_000_000);
+        let left_id = left.id;
+        let right = video_clip(5_000_000, 5_000_000);
+        let right_id = right.id;
+        track.insert_clip(left).unwrap();
+        track.insert_clip(right).unwrap();
+        (state_with_tracks(vec![track]), left_id, right_id)
+    }
+
+    #[test]
+    fn roll_extends_left_into_right() {
+        let (mut state, left_id, right_id) = roll_pair();
+        dispatch(
+            &mut state,
+            EditCommand::RollClip {
+                left_id,
+                right_id,
+                delta_us: 2_000_000,
+            },
+        )
+        .unwrap();
+        let clips = &state.project.timeline.tracks[0].clips;
+        assert_eq!(clips[0].timeline_duration, MediaDuration::from_micros(7_000_000));
+        assert_eq!(clips[0].source_end, MediaDuration::from_micros(7_000_000));
+        assert_eq!(clips[1].timeline_start, Timestamp::from_micros(7_000_000));
+        assert_eq!(clips[1].source_start, MediaDuration::from_micros(2_000_000));
+        assert_eq!(clips[1].timeline_duration, MediaDuration::from_micros(3_000_000));
+        assert_eq!(clips[1].timeline_end(), Timestamp::from_micros(10_000_000));
+    }
+
+    #[test]
+    fn roll_clamps_to_source_limits_and_undoes() {
+        let (mut state, left_id, right_id) = roll_pair();
+        dispatch(
+            &mut state,
+            EditCommand::RollClip {
+                left_id,
+                right_id,
+                delta_us: 2_000_000,
+            },
+        )
+        .unwrap();
+        dispatch(
+            &mut state,
+            EditCommand::RollClip {
+                left_id,
+                right_id,
+                delta_us: -9_000_000,
+            },
+        )
+        .unwrap();
+        let clips = &state.project.timeline.tracks[0].clips;
+        assert_eq!(clips[0].timeline_duration, MediaDuration::from_micros(5_000_000));
+        assert_eq!(clips[1].timeline_start, Timestamp::from_micros(5_000_000));
+        assert_eq!(clips[1].source_start, MediaDuration::from_micros(0));
+        undo(&mut state).unwrap();
+        let clips = &state.project.timeline.tracks[0].clips;
+        assert_eq!(clips[0].timeline_duration, MediaDuration::from_micros(7_000_000));
+        assert_eq!(clips[1].timeline_start, Timestamp::from_micros(7_000_000));
+        assert_eq!(clips[1].source_start, MediaDuration::from_micros(2_000_000));
+    }
+
+    #[test]
+    fn roll_rejects_non_touching_clips() {
+        let (mut state, left_id, _) = roll_pair();
+        let other = video_clip(20_000_000, 1_000_000);
+        let other_id = other.id;
+        state.project.timeline.tracks[0].insert_clip(other).unwrap();
+        let result = dispatch(
+            &mut state,
+            EditCommand::RollClip {
+                left_id,
+                right_id: other_id,
+                delta_us: 1_000_000,
+            },
+        );
+        assert!(result.is_err());
     }
 
     #[test]
