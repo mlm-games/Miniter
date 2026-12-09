@@ -1317,6 +1317,12 @@ pub(crate) fn transform_rgba(
 
             u += 0.5;
             v += 0.5;
+            // Outside the source frame stays transparent (black once
+            // flattened): clamping to the edge smeared border pixels into
+            // streaks whenever translate/rotate/scale-out opened a gap.
+            if (!(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v)) {
+                continue;
+            }
             let sx = (u * wf - 0.5).round().clamp(0.0, wf - 1.0) as usize;
             let sy = (v * hf - 0.5).round().clamp(0.0, hf - 1.0) as usize;
             let si = sy * width * 4 + sx * 4;
@@ -2906,7 +2912,7 @@ mod tests {
             style: TextStyle {
                 font_size: 75.6,
                 background_color: Some("#000000".into()),
-                curve_radius: 16.0,
+                curve_radius: 285.0,
                 bold: true,
                 italic: true,
                 shadow: true,
@@ -2930,6 +2936,24 @@ mod tests {
             }
         }
         assert!(bright > 100, "curved glyphs missing, bright={bright}");
+    }
+
+    #[test]
+    fn transform_out_of_bounds_stays_transparent() {
+        // Solid red 8x4; translate +0.5 horizontally must leave the right
+        // half transparent instead of smearing the red edge across it.
+        let src = vec![255u8, 0, 0, 255].repeat(8 * 4);
+        let out = super::transform_rgba(&src, 8, 4, 1.0, 0.5, 0.0, 0.0);
+        for y in 0..4 {
+            for x in 0..8 {
+                let px = &out[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4];
+                if x < 4 {
+                    assert_eq!(px, &[0, 0, 0, 0], "pixel {x},{y} should be transparent outside the source");
+                } else {
+                    assert_eq!(px, &[255, 0, 0, 255], "pixel {x},{y} should sample the source");
+                }
+            }
+        }
     }
 
     #[test]
