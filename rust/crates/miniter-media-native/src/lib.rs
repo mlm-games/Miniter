@@ -50,9 +50,9 @@ pub mod image_cache;
 pub mod mux;
 pub mod probe;
 pub mod proxy;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod subject_segment;
 pub use subject_segment::{register_subject_model, subject_model_ready};
+#[cfg(not(target_arch = "wasm32"))]
 pub mod subtitle;
 pub mod subtitles;
 pub mod thumbnailer;
