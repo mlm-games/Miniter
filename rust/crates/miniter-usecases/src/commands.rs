@@ -85,6 +85,15 @@ pub enum EditCommand {
         clip_id: ClipId,
         delta_us: i64,
     },
+    /// Roll the shared cut between two touching clips by `delta_us`
+    /// (timeline microseconds, positive extends the left clip): the left
+    /// clip's end and the right clip's start move together, clamped to
+    /// source limits and a 1us minimum duration on both sides.
+    RollClip {
+        left_id: ClipId,
+        right_id: ClipId,
+        delta_us: i64,
+    },
     SplitClip {
         clip_id: ClipId,
         at: Timestamp,
