@@ -3046,32 +3046,36 @@ where
         > = const { std::cell::RefCell::new(None) };
     }
 
+    let mut paths: Vec<String> = Vec::new();
+    miniter_render_plan::preview::collect_source_paths(&plan.root, &mut paths);
+    // Include every timeline source, not just those visible at this
+    // timestamp, so a later frame naming another clip still finds it.
+    for track in &project.timeline.tracks {
+        for clip in &track.clips {
+            let path = match &clip.kind {
+                ClipKind::Video(video) => Some(video.source_path.as_str()),
+                ClipKind::Subtitle(sub) => Some(sub.source_path.as_str()),
+                _ => None,
+            };
+            if let Some(path) = path {
+                if !paths.iter().any(|p| p == path) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
+    }
     let key = preview_cache_key(project);
     PREVIEW_DECODE_CACHE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let stale = match slot.as_ref() {
-            Some((cached_key, cached_hw, _)) => *cached_key != key || *cached_hw != hardware_acceleration,
+            Some((cached_key, cached_hw, cache)) => {
+                *cached_key != key
+                    || *cached_hw != hardware_acceleration
+                    || paths.iter().any(|p| !cache.registered_files().contains_key(p))
+            }
             None => true,
         };
         if stale {
-            let mut paths: Vec<String> = Vec::new();
-            miniter_render_plan::preview::collect_source_paths(&plan.root, &mut paths);
-            // Include every timeline source, not just those visible at this
-            // timestamp, so a later frame naming another clip still finds it.
-            for track in &project.timeline.tracks {
-                for clip in &track.clips {
-                    let path = match &clip.kind {
-                        ClipKind::Video(video) => Some(video.source_path.as_str()),
-                        ClipKind::Subtitle(sub) => Some(sub.source_path.as_str()),
-                        _ => None,
-                    };
-                    if let Some(path) = path {
-                        if !paths.iter().any(|p| p == path) {
-                            paths.push(path.to_string());
-                        }
-                    }
-                }
-            }
             let mut files: HashMap<String, Vec<u8>> = HashMap::new();
             for path in paths {
                 if let Some(bytes) = (*load_source)(&path) {
