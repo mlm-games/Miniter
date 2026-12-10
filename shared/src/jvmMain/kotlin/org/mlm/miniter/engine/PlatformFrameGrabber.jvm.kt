@@ -42,7 +42,7 @@ actual class PlatformFrameGrabber {
         val path = platformSynchronized(guard) { currentPath } ?: return@withContext null
 
         try {
-            val frame = RustCoreSession.extractThumbnail(path, timestampMs * 1000L, hardwareAcceleration, 0, 0)
+            val frame = RustCoreSession.extractThumbnail(path, timestampMs * 1000L, hardwareAcceleration, width.coerceAtLeast(0), height.coerceAtLeast(0))
             val finalW = if (width > 0) width else frame.width
             val finalH = if (height > 0) height else frame.height
             if (frame.width != finalW || frame.height != finalH) {
