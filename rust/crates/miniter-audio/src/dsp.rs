@@ -1,4 +1,41 @@
 use miniter_domain::filter::{AudioFilter, EqPreset, ReverbPreset};
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub type VoiceSeparator = Arc<dyn Fn(&[f32], usize, u32) -> Option<Vec<f32>> + Send + Sync>;
+
+fn voice_separator_slot() -> &'static Mutex<Option<VoiceSeparator>> {
+    static SLOT: OnceLock<Mutex<Option<VoiceSeparator>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_voice_separator(separator: VoiceSeparator) {
+    if let Ok(mut slot) = voice_separator_slot().lock() {
+        *slot = Some(separator);
+    }
+}
+
+pub fn voice_separator_ready() -> bool {
+    voice_separator_slot()
+        .lock()
+        .is_ok_and(|slot| slot.is_some())
+}
+
+fn apply_voice_isolate(samples: &mut [f32], channels: usize, sample_rate: u32) {
+    if samples.len() < sample_rate as usize * channels.max(1) {
+        return;
+    }
+    let separator = voice_separator_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+    if let Some(separator) = separator {
+        if let Some(out) = separator(samples, channels, sample_rate) {
+            if out.len() == samples.len() {
+                samples.copy_from_slice(&out);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Biquad {
@@ -888,6 +925,7 @@ pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
                 | AudioFilter::Gate { .. }
                 | AudioFilter::Compressor { .. }
                 | AudioFilter::Limiter { .. }
+                | AudioFilter::VoiceIsolate
         )
     })
 }
@@ -935,6 +973,9 @@ pub fn apply_clip_dsp(
             }
             AudioFilter::Limiter { ceiling } => {
                 apply_limiter(samples, channels, sample_rate, *ceiling)
+            }
+            AudioFilter::VoiceIsolate => {
+                apply_voice_isolate(samples, channels, sample_rate);
             }
             _ => {}
         }

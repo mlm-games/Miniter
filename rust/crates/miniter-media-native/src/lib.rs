@@ -52,6 +52,8 @@ pub mod probe;
 pub mod proxy;
 pub mod subject_segment;
 pub use subject_segment::{register_subject_model, subject_model_ready};
+pub mod voice_segment;
+pub use voice_segment::{register_voice_model, separate_vocals, voice_model_ready};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod subtitle;
 pub mod subtitles;

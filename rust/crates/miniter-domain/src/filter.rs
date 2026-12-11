@@ -555,6 +555,10 @@ pub enum AudioFilter {
         #[serde(default = "default_limiter_ceiling")]
         ceiling: f32,
     },
+    /// ML voice isolation: replace the clip audio with the separated
+    /// vocals stem (HTDemucs). No-op when no separator model is
+    /// registered with the audio engine.
+    VoiceIsolate,
 }
 
 fn default_ducking_amount() -> f32 {
