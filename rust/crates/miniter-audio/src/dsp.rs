@@ -794,6 +794,82 @@ fn apply_distortion(samples: &mut [f32], drive: f32) {
     }
 }
 
+fn apply_gate(samples: &mut [f32], sample_rate: u32, threshold: f32, release_ms: i64) {
+    if sample_rate == 0 {
+        return;
+    }
+    let thr = threshold.clamp(0.0, 1.0);
+    let release_secs = (release_ms.max(1) as f32) / 1000.0;
+    let rel = (-1.0 / (release_secs * sample_rate as f32)).exp();
+    let mut gain = 1.0f32;
+    for s in samples.iter_mut() {
+        if s.abs() > thr {
+            gain = 1.0;
+        } else {
+            gain *= rel;
+        }
+        *s *= gain;
+    }
+}
+
+fn apply_compressor(
+    samples: &mut [f32],
+    channels: usize,
+    sample_rate: u32,
+    threshold: f32,
+    ratio: f32,
+) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let thr = threshold.clamp(0.01, 1.0);
+    let ratio = ratio.clamp(1.0, 20.0);
+    let attack = (-1.0 / (0.001 * sample_rate as f32)).exp();
+    let release = (-1.0 / (0.100 * sample_rate as f32)).exp();
+    let mut env = 0.0f32;
+    for chunk in samples.chunks_mut(channels) {
+        let peak = chunk.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let coeff = if peak > env { attack } else { release };
+        env = peak + (env - peak) * coeff;
+        let gain = if env > thr {
+            (thr + (env - thr) / ratio) / env.max(1.0e-9)
+        } else {
+            1.0
+        };
+        for s in chunk.iter_mut() {
+            *s *= gain;
+        }
+    }
+}
+
+fn apply_limiter(samples: &mut [f32], channels: usize, sample_rate: u32, ceiling: f32) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let ceiling = ceiling.clamp(0.01, 1.0);
+    let release = (-1.0 / (0.050 * sample_rate as f32)).exp();
+    let mut env = 0.0f32;
+    let mut gain = 1.0f32;
+    for chunk in samples.chunks_mut(channels) {
+        let peak = chunk.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        env = env.max(peak);
+        env *= release;
+        let target = if env > ceiling {
+            ceiling / env
+        } else {
+            1.0
+        };
+        if target < gain {
+            gain = target;
+        } else {
+            gain += (target - gain) * (1.0 - release);
+        }
+        for s in chunk.iter_mut() {
+            *s *= gain;
+        }
+    }
+}
+
 pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
     filters.iter().any(|filter| {
         matches!(
@@ -809,6 +885,9 @@ pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
                 | AudioFilter::Flanger { .. }
                 | AudioFilter::Chorus { .. }
                 | AudioFilter::Distortion { .. }
+                | AudioFilter::Gate { .. }
+                | AudioFilter::Compressor { .. }
+                | AudioFilter::Limiter { .. }
         )
     })
 }
@@ -847,6 +926,16 @@ pub fn apply_clip_dsp(
                 mix,
             } => apply_chorus(samples, channels, sample_rate, *rate_hz, *depth_ms, *mix),
             AudioFilter::Distortion { drive } => apply_distortion(samples, *drive),
+            AudioFilter::Gate {
+                threshold,
+                release_ms,
+            } => apply_gate(samples, sample_rate, *threshold, *release_ms),
+            AudioFilter::Compressor { threshold, ratio } => {
+                apply_compressor(samples, channels, sample_rate, *threshold, *ratio)
+            }
+            AudioFilter::Limiter { ceiling } => {
+                apply_limiter(samples, channels, sample_rate, *ceiling)
+            }
             _ => {}
         }
     }
@@ -941,6 +1030,35 @@ mod tests {
         assert!(samples[0] > 0.3, "small signal boosted, got {}", samples[0]);
         assert!(samples[1] < -0.3, "negative boosted, got {}", samples[1]);
         assert!(samples[2].abs() <= 1.0 && samples[3].abs() <= 1.0);
+    }
+
+    #[test]
+    fn gate_silences_quiet_and_passes_loud() {
+        let mut quiet = vec![0.01f32; 48_000];
+        apply_gate(&mut quiet, 48_000, 0.05, 100);
+        assert!(quiet[40_000].abs() < 0.001, "quiet gated, got {}", quiet[40_000]);
+        let mut loud = vec![0.5f32; 48_000];
+        apply_gate(&mut loud, 48_000, 0.05, 100);
+        assert!((loud[40_000] - 0.5).abs() < 0.01, "loud passed, got {}", loud[40_000]);
+    }
+
+    #[test]
+    fn compressor_reduces_above_threshold_by_ratio() {
+        let mut samples = vec![0.9f32; 48_000];
+        apply_compressor(&mut samples, 1, 48_000, 0.5, 4.0);
+        let steady = samples[47_000];
+        assert!((steady - 0.6).abs() < 0.05, "expected ~0.6 steady, got {steady}");
+        let mut quiet = vec![0.1f32; 48_000];
+        apply_compressor(&mut quiet, 1, 48_000, 0.5, 4.0);
+        assert!((quiet[47_000] - 0.1).abs() < 0.01, "quiet untouched, got {}", quiet[47_000]);
+    }
+
+    #[test]
+    fn limiter_caps_peaks_at_ceiling() {
+        let mut samples = vec![1.0f32; 48_000];
+        apply_limiter(&mut samples, 1, 48_000, 0.5);
+        let tail_max = samples[40_000..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(tail_max <= 0.55, "tail capped near ceiling, got {tail_max}");
     }
 
     #[test]

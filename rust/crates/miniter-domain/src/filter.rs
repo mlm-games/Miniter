@@ -529,6 +529,28 @@ pub enum AudioFilter {
         #[serde(default = "default_distortion_drive")]
         drive: f32,
     },
+    /// Noise gate: silence below linear `threshold` (0..1) with a
+    /// `release_ms` gain ramp back up.
+    Gate {
+        #[serde(default = "default_gate_threshold")]
+        threshold: f32,
+        #[serde(default = "default_gate_release_ms")]
+        release_ms: i64,
+    },
+    /// Peak compressor: signals above linear `threshold` are reduced by
+    /// `ratio`:1 with smoothed gain.
+    Compressor {
+        #[serde(default = "default_compressor_threshold")]
+        threshold: f32,
+        #[serde(default = "default_compressor_ratio")]
+        ratio: f32,
+    },
+    /// Peak limiter: hard ceiling at linear `ceiling` (0..1) with
+    /// lookahead-free smoothed gain.
+    Limiter {
+        #[serde(default = "default_limiter_ceiling")]
+        ceiling: f32,
+    },
 }
 
 fn default_ducking_amount() -> f32 {
@@ -601,6 +623,26 @@ fn default_chorus_mix() -> f32 {
 
 fn default_distortion_drive() -> f32 {
     4.0
+}
+
+fn default_gate_threshold() -> f32 {
+    0.05
+}
+
+fn default_gate_release_ms() -> i64 {
+    100
+}
+
+fn default_compressor_threshold() -> f32 {
+    0.5
+}
+
+fn default_compressor_ratio() -> f32 {
+    4.0
+}
+
+fn default_limiter_ceiling() -> f32 {
+    0.95
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
