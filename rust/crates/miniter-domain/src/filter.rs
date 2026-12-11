@@ -223,6 +223,10 @@ pub enum VideoFilter {
     Invert,
     /// Solarize: values at or above mid-grey invert (255 - v), below pass through.
     Solarize,
+    /// Mirror the right half onto the left (vertical axis at center).
+    MirrorHorizontal,
+    /// Mirror the bottom half onto the top (horizontal axis at center).
+    MirrorVertical,
     /// Radial chromatic aberration: R and B channels sampled along the
     /// offset direction from frame center by `offset` pixels.
     ChromaticAberration {

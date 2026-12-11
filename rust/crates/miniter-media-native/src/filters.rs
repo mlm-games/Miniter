@@ -799,6 +799,29 @@ pub fn apply_solarize(buf: &mut [u8]) {
     }
 }
 
+pub fn apply_mirror(buf: &mut [u8], width: usize, height: usize, vertical_axis: bool) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let src = buf.to_vec();
+    for y in 0..height {
+        for x in 0..width {
+            let (sx, sy) = if vertical_axis {
+                let cx = (width - 1) as f32 / 2.0;
+                let mx = (2.0 * cx - x as f32).round().clamp(0.0, (width - 1) as f32) as usize;
+                (mx.min(x), y)
+            } else {
+                let cy = (height - 1) as f32 / 2.0;
+                let my = (2.0 * cy - y as f32).round().clamp(0.0, (height - 1) as f32) as usize;
+                (x, my.min(y))
+            };
+            let si = (sy * width + sx) * 4;
+            let di = (y * width + x) * 4;
+            buf[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+}
+
 pub fn apply_chromatic_aberration(buf: &mut [u8], width: usize, height: usize, offset: f32) {
     if width == 0 || height == 0 || offset.abs() < 0.01 {
         return;
@@ -1420,6 +1443,17 @@ mod lut_tests {
         let mut buf = vec![100u8, 128, 255, 200];
         apply_solarize(&mut buf);
         assert_eq!(buf, vec![100, 127, 0, 200]);
+    }
+
+    #[test]
+    fn mirror_horizontal_copies_left_to_right() {
+        let px = |v: u8| [v, v, v, 255];
+        let mut buf: Vec<u8> = [px(10), px(20), px(30), px(40)].concat();
+        apply_mirror(&mut buf, 4, 1, true);
+        assert_eq!(buf[0], 10);
+        assert_eq!(buf[4], 20);
+        assert_eq!(buf[8], 20);
+        assert_eq!(buf[12], 10);
     }
 
     #[test]
