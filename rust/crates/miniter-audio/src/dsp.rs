@@ -537,6 +537,118 @@ fn apply_denoise(samples: &mut [f32], channels: usize, amount: f32) {
     }
 }
 
+fn apply_ring_mod(samples: &mut [f32], channels: usize, sample_rate: u32, frequency_hz: f32) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let freq = frequency_hz.clamp(1.0, 4000.0);
+    let step = 2.0 * std::f32::consts::PI * freq / sample_rate as f32;
+    for (frame, chunk) in samples.chunks_mut(channels).enumerate() {
+        let m = (step * frame as f32).sin();
+        for s in chunk.iter_mut() {
+            *s *= m;
+        }
+    }
+}
+
+fn pv_time_stretch(input: &[f32], stretch: f32) -> Vec<f32> {
+    const N: usize = 2048;
+    const HOP: usize = 512;
+    let len = input.len();
+    if len < N || stretch <= 0.0 {
+        return input.to_vec();
+    }
+    let fft = Radix2Fft::new(N);
+    let window: Vec<f32> = (0..N)
+        .map(|n| 0.5 - 0.5 * (2.0 * std::f32::consts::TAU * n as f32 / N as f32).cos())
+        .collect();
+    let bins = N / 2 + 1;
+    let frame_count = len.div_ceil(HOP) + 1;
+    let mut mags = vec![0.0f32; frame_count * bins];
+    let mut phases = vec![0.0f32; frame_count * bins];
+    let mut re = vec![0.0f32; N];
+    let mut im = vec![0.0f32; N];
+    for f in 0..frame_count {
+        for i in 0..N {
+            re[i] = input.get(f * HOP + i).copied().unwrap_or(0.0) * window[i];
+            im[i] = 0.0;
+        }
+        fft.transform(&mut re, &mut im, false);
+        for b in 0..bins {
+            mags[f * bins + b] = re[b].hypot(im[b]);
+            phases[f * bins + b] = im[b].atan2(re[b]);
+        }
+    }
+    let out_frames = ((frame_count as f32 * stretch).ceil() as usize).max(1);
+    let out_len = out_frames * HOP + N;
+    let mut output = vec![0.0f32; out_len];
+    let mut weight = vec![0.0f32; out_len];
+    let expected = 2.0 * std::f32::consts::PI * HOP as f32 / N as f32;
+    let mut synth_phase = phases[0..bins].to_vec();
+    for t in 0..out_frames {
+        let src = t as f32 / stretch;
+        let i0 = (src.floor() as usize).min(frame_count - 1);
+        let i1 = (i0 + 1).min(frame_count - 1);
+        let frac = src - i0 as f32;
+        let mut sre = vec![0.0f32; N];
+        let mut sim = vec![0.0f32; N];
+        for b in 0..bins {
+            let mag = mags[i0 * bins + b] * (1.0 - frac) + mags[i1 * bins + b] * frac;
+            let prev = if i0 > 0 { phases[(i0 - 1) * bins + b] } else { phases[b] };
+            let mut delta = phases[i0 * bins + b] - prev - expected;
+            delta -= 2.0 * std::f32::consts::PI * (delta / (2.0 * std::f32::consts::PI)).round();
+            if t > 0 {
+                synth_phase[b] += (expected + delta) / stretch;
+            }
+            sre[b] = mag * synth_phase[b].cos();
+            sim[b] = mag * synth_phase[b].sin();
+            if b > 0 && b < N / 2 {
+                sre[N - b] = sre[b];
+                sim[N - b] = -sim[b];
+            }
+        }
+        fft.transform(&mut sre, &mut sim, true);
+        for i in 0..N {
+            let o = t * HOP + i;
+            output[o] += sre[i] * window[i];
+            weight[o] += window[i];
+        }
+    }
+    for i in 0..out_len {
+        if weight[i] > 1.0e-6 {
+            output[i] /= weight[i];
+        }
+    }
+    output
+}
+
+fn apply_pitch_shift(samples: &mut [f32], channels: usize, semitones: f32) {
+    let semi = semitones.clamp(-24.0, 24.0);
+    if semi.abs() < 0.01 || channels == 0 {
+        return;
+    }
+    let factor = 2f32.powf(semi / 12.0);
+    let frames = samples.len() / channels;
+    if frames < 2048 {
+        return;
+    }
+    for ch in 0..channels {
+        let mut input = vec![0.0f32; frames];
+        for i in 0..frames {
+            input[i] = samples[i * channels + ch];
+        }
+        let stretched = pv_time_stretch(&input, factor);
+        for i in 0..frames {
+            let pos = i as f32 * factor;
+            let i0 = pos.floor() as usize;
+            let frac = pos - i0 as f32;
+            let a = stretched.get(i0).copied().unwrap_or(0.0);
+            let b = stretched.get(i0 + 1).copied().unwrap_or(a);
+            samples[i * channels + ch] = a * (1.0 - frac) + b * frac;
+        }
+    }
+}
+
 pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
     filters.iter().any(|filter| {
         matches!(
@@ -544,6 +656,8 @@ pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
             AudioFilter::Equalizer { .. }
                 | AudioFilter::Reverb { .. }
                 | AudioFilter::Denoise { .. }
+                | AudioFilter::PitchShift { .. }
+                | AudioFilter::RingMod { .. }
         )
     })
 }
@@ -559,7 +673,59 @@ pub fn apply_clip_dsp(
             AudioFilter::Equalizer { preset } => apply_eq(samples, channels, sample_rate, *preset),
             AudioFilter::Reverb { preset } => apply_reverb(samples, channels, sample_rate, *preset),
             AudioFilter::Denoise { amount } => apply_denoise(samples, channels, *amount),
+            AudioFilter::PitchShift { semitones } => apply_pitch_shift(samples, channels, *semitones),
+            AudioFilter::RingMod { frequency_hz } => {
+                apply_ring_mod(samples, channels, sample_rate, *frequency_hz)
+            }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(freq: f32, seconds: f32, rate: u32) -> Vec<f32> {
+        let n = (rate as f32 * seconds) as usize;
+        (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / rate as f32).sin() * 0.5)
+            .collect()
+    }
+
+    fn est_freq(samples: &[f32], rate: u32) -> f32 {
+        let mut crossings = 0usize;
+        for w in samples.windows(2) {
+            if (w[0] < 0.0) != (w[1] < 0.0) {
+                crossings += 1;
+            }
+        }
+        crossings as f32 / 2.0 / (samples.len() as f32 / rate as f32)
+    }
+
+    #[test]
+    fn pitch_shift_octave_up_doubles_frequency() {
+        let mut samples = sine(440.0, 1.0, 48_000);
+        apply_pitch_shift(&mut samples, 1, 12.0);
+        let f = est_freq(&samples[8192..40960], 48_000);
+        assert!((800.0..960.0).contains(&f), "expected ~880 Hz, got {f}");
+    }
+
+    #[test]
+    fn pitch_shift_octave_down_halves_frequency() {
+        let mut samples = sine(440.0, 1.0, 48_000);
+        apply_pitch_shift(&mut samples, 1, -12.0);
+        let f = est_freq(&samples[8192..40960], 48_000);
+        assert!((180.0..260.0).contains(&f), "expected ~220 Hz, got {f}");
+    }
+
+    #[test]
+    fn ring_mod_attenuates_dc_and_sign_flips() {
+        let mut samples = vec![1.0f32; 48_000];
+        apply_ring_mod(&mut samples, 1, 48_000, 30.0);
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        assert!(rms < 0.8, "dc ring-mod rms {rms}");
+        let flips = samples.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(flips > 1000, "expected sign flips from 30Hz carrier, got {flips} steps");
     }
 }

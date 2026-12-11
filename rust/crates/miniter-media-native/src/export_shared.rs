@@ -1606,6 +1606,9 @@ pub(crate) fn apply_video_filters(
             VideoFilter::SubjectBlur { radius, feather } => {
                 crate::subject_segment::apply_subject_background_blur(pixels, w, h, *radius, *feather);
             }
+            VideoFilter::SubjectCutout { feather } => {
+                crate::subject_segment::apply_subject_cutout(pixels, w, h, *feather);
+            }
             VideoFilter::Brightness { value } => filters::adjust_brightness(pixels, *value),
             VideoFilter::Contrast { value } => filters::adjust_contrast(pixels, *value),
             VideoFilter::Saturation { value } => filters::adjust_saturation(pixels, *value),

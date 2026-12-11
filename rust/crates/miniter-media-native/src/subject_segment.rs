@@ -243,9 +243,39 @@ pub fn apply_subject_background_blur(
     }
 }
 
+fn cutout_with_mask(buf: &mut [u8], mask: &[f32]) {
+    for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if i >= mask.len() {
+            break;
+        }
+        px[3] = (mask[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+}
+
+pub fn apply_subject_cutout(buf: &mut [u8], width: usize, height: usize, feather: f32) {
+    let Some(mut mask) = subject_mask(buf, width, height) else {
+        return;
+    };
+    let feather_px = (feather.clamp(0.0, 1.0) * 24.0).round() as usize;
+    if feather_px > 0 {
+        mask = box_blur_f32(&mask, width, height, feather_px);
+    }
+    cutout_with_mask(buf, &mask);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cutout_with_mask_sets_alpha_from_mask() {
+        let mut buf = vec![200u8, 100, 50, 255, 10, 20, 30, 255, 90, 80, 70, 255];
+        cutout_with_mask(&mut buf, &[1.0, 0.0, 0.5]);
+        assert_eq!(buf[3], 255);
+        assert_eq!(buf[7], 0);
+        assert_eq!(buf[11], 128);
+        assert_eq!(&buf[0..3], &[200, 100, 50]);
+    }
 
     #[test]
     fn subject_mask_finds_centered_subject() {

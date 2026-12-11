@@ -266,6 +266,14 @@ pub enum VideoFilter {
         #[serde(default = "default_subject_blur_feather")]
         feather: f32,
     },
+    /// ML subject alpha cutout: the salient subject stays opaque and the
+    /// background becomes transparent, for compositing over lower tracks.
+    /// Needs a registered segmentation model; without one frames render
+    /// unchanged. `feather` (0..1) softens the mask edge.
+    SubjectCutout {
+        #[serde(default = "default_subject_blur_feather")]
+        feather: f32,
+    },
     Opacity {
         value: f32,
     },
@@ -446,6 +454,17 @@ pub enum AudioFilter {
         #[serde(default = "default_denoise_amount")]
         amount: f32,
     },
+    /// Duration-preserving pitch shift by `semitones` (positive is higher:
+    /// +12 is chipmunk octave-up, -12 is deep-voice octave-down).
+    PitchShift {
+        #[serde(default)]
+        semitones: f32,
+    },
+    /// Ring modulation at `frequency_hz` (robot voice at ~30 Hz).
+    RingMod {
+        #[serde(default = "default_ring_mod_hz")]
+        frequency_hz: f32,
+    },
 }
 
 fn default_ducking_amount() -> f32 {
@@ -458,6 +477,10 @@ fn default_ducking_release_ms() -> i64 {
 
 fn default_denoise_amount() -> f32 {
     0.5
+}
+
+fn default_ring_mod_hz() -> f32 {
+    30.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
