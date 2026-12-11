@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.25"
+version = "0.1.26"
 edition = "2024"
 license = "GPL-3.0"
 repository = "https://github.com/mlm-games/Miniter"
@@ -53,12 +53,12 @@ baabaabaabaabababbababbaa = { version = "0.4" }
 reassarus-renderer = { version = "0.1", default-features = false }
 reassarus-core = { version = "0.1" }
 
-miniter-domain = { path = "crates/miniter-domain", version = "0.1.25" }
-miniter-usecases = { path = "crates/miniter-usecases", version = "0.1.25" }
-miniter-render-plan = { path = "crates/miniter-render-plan", version = "0.1.25" }
-miniter-audio = { path = "crates/miniter-audio", version = "0.1.25" }
-miniter-media-native = { path = "crates/miniter-media-native", version = "0.1.25" }
-miniter-ffi = { path = "crates/miniter-ffi", version = "0.1.25" }
+miniter-domain = { path = "crates/miniter-domain", version = "0.1.26" }
+miniter-usecases = { path = "crates/miniter-usecases", version = "0.1.26" }
+miniter-render-plan = { path = "crates/miniter-render-plan", version = "0.1.26" }
+miniter-audio = { path = "crates/miniter-audio", version = "0.1.26" }
+miniter-media-native = { path = "crates/miniter-media-native", version = "0.1.26" }
+miniter-ffi = { path = "crates/miniter-ffi", version = "0.1.26" }
 
 [patch.crates-io]
 # rediakit-bitstream = { path = "../../rediakit/rediakit-bitstream" }
