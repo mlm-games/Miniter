@@ -219,6 +219,22 @@ pub enum VideoFilter {
         #[serde(default = "default_vignette_softness")]
         softness: f32,
     },
+    /// Invert RGB (alpha preserved).
+    Invert,
+    /// Radial chromatic aberration: R and B channels sampled along the
+    /// offset direction from frame center by `offset` pixels.
+    ChromaticAberration {
+        #[serde(default = "default_chromatic_aberration_offset")]
+        offset: f32,
+    },
+    /// Swirl/twirl around frame center; `amount` is the peak rotation in
+    /// radians at the center, falling off with distance.
+    Swirl {
+        #[serde(default = "default_swirl_amount")]
+        amount: f32,
+    },
+    /// Sobel edge detection on luminance, edges as bright lines on black.
+    EdgeDetect,
     /// One-click auto enhance: exposure lift, contrast and saturation
     /// stretch, plus a touch of sharpening. Params use the same units as
     /// the standalone Brightness/Contrast/Saturation/Sharpen filters.
@@ -465,6 +481,36 @@ pub enum AudioFilter {
         #[serde(default = "default_ring_mod_hz")]
         frequency_hz: f32,
     },
+    /// Stereo echo: dry signal plus repeats every `time_us` decaying by
+    /// feedback, wet level `mix` (0..1).
+    Delay {
+        #[serde(default = "default_delay_time_us")]
+        time_us: i64,
+        #[serde(default = "default_delay_feedback")]
+        feedback: f32,
+        #[serde(default = "default_delay_mix")]
+        mix: f32,
+    },
+    /// Amplitude tremolo: gain LFO at `rate_hz`, `depth` 0..1.
+    Tremolo {
+        #[serde(default = "default_tremolo_rate_hz")]
+        rate_hz: f32,
+        #[serde(default = "default_tremolo_depth")]
+        depth: f32,
+    },
+    /// Bit-depth reduction to `bits` bits per sample (lo-fi crush).
+    BitCrush {
+        #[serde(default = "default_bitcrush_bits")]
+        bits: f32,
+    },
+    /// Flanger: short modulated delay sweep, `rate_hz` LFO over
+    /// `depth_ms` sweep depth.
+    Flanger {
+        #[serde(default = "default_flanger_rate_hz")]
+        rate_hz: f32,
+        #[serde(default = "default_flanger_depth_ms")]
+        depth_ms: f32,
+    },
 }
 
 fn default_ducking_amount() -> f32 {
@@ -481,6 +527,46 @@ fn default_denoise_amount() -> f32 {
 
 fn default_ring_mod_hz() -> f32 {
     30.0
+}
+
+fn default_chromatic_aberration_offset() -> f32 {
+    6.0
+}
+
+fn default_swirl_amount() -> f32 {
+    2.0
+}
+
+fn default_delay_time_us() -> i64 {
+    250_000
+}
+
+fn default_delay_feedback() -> f32 {
+    0.35
+}
+
+fn default_delay_mix() -> f32 {
+    0.3
+}
+
+fn default_tremolo_rate_hz() -> f32 {
+    5.0
+}
+
+fn default_tremolo_depth() -> f32 {
+    0.5
+}
+
+fn default_bitcrush_bits() -> f32 {
+    8.0
+}
+
+fn default_flanger_rate_hz() -> f32 {
+    0.25
+}
+
+fn default_flanger_depth_ms() -> f32 {
+    3.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

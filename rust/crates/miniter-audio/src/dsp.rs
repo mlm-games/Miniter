@@ -649,6 +649,102 @@ fn apply_pitch_shift(samples: &mut [f32], channels: usize, semitones: f32) {
     }
 }
 
+fn apply_delay(
+    samples: &mut [f32],
+    channels: usize,
+    sample_rate: u32,
+    time_us: i64,
+    feedback: f32,
+    mix: f32,
+) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let delay_frames = ((time_us.max(0) as f64 / 1_000_000.0) * sample_rate as f64)
+        .round()
+        .clamp(1.0, 2.0 * sample_rate as f64) as usize;
+    let fb = feedback.clamp(0.0, 0.95);
+    let wet = mix.clamp(0.0, 1.0);
+    let mut buffer = vec![0.0f32; delay_frames * channels];
+    let mut pos = 0usize;
+    for frame in samples.chunks_mut(channels) {
+        let base = pos * channels;
+        for (ch, s) in frame.iter_mut().enumerate() {
+            let delayed = buffer[base + ch];
+            let v = *s + fb * delayed;
+            buffer[base + ch] = v;
+            *s = *s * (1.0 - wet) + delayed * wet;
+        }
+        pos = (pos + 1) % delay_frames;
+    }
+}
+
+fn apply_tremolo(samples: &mut [f32], channels: usize, sample_rate: u32, rate_hz: f32, depth: f32) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let depth = depth.clamp(0.0, 1.0);
+    let rate = rate_hz.clamp(0.1, 30.0);
+    let step = 2.0 * std::f32::consts::PI * rate / sample_rate as f32;
+    for (frame, chunk) in samples.chunks_mut(channels).enumerate() {
+        let gain = (1.0 - depth) + depth * (0.5 + 0.5 * (step * frame as f32).sin());
+        for s in chunk.iter_mut() {
+            *s *= gain;
+        }
+    }
+}
+
+fn apply_bitcrush(samples: &mut [f32], bits: f32) {
+    let bits = bits.clamp(1.0, 16.0);
+    let levels = 2f32.powf(bits);
+    let step = 2.0 / levels;
+    if step <= 0.0 {
+        return;
+    }
+    for s in samples.iter_mut() {
+        *s = ((*s / step).round() * step).clamp(-1.0, 1.0);
+    }
+}
+
+fn apply_flanger(
+    samples: &mut [f32],
+    channels: usize,
+    sample_rate: u32,
+    rate_hz: f32,
+    depth_ms: f32,
+) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let depth_frames = (depth_ms.clamp(0.0, 20.0) / 1000.0 * sample_rate as f32).max(1.0);
+    let base_frames = sample_rate as f32 * 0.003;
+    let max_delay = (base_frames + depth_frames).ceil() as usize + 2;
+    let rate = rate_hz.clamp(0.05, 10.0);
+    let step = 2.0 * std::f32::consts::PI * rate / sample_rate as f32;
+    let mut buffer = vec![0.0f32; max_delay * channels];
+    for frame in 0..samples.len() / channels {
+        let lfo = 0.5 + 0.5 * (step * frame as f32).sin();
+        let delay = base_frames + depth_frames * lfo;
+        let pos = frame % max_delay;
+        let read_f = frame as f32 - delay;
+        for ch in 0..channels {
+            let idx = frame * channels + ch;
+            let dry = samples[idx];
+            buffer[pos * channels + ch] = dry;
+            let delayed = if read_f < 0.0 {
+                0.0
+            } else {
+                let i0 = read_f.floor() as usize;
+                let frac = read_f - i0 as f32;
+                let a = buffer[(i0 % max_delay) * channels + ch];
+                let b = buffer[((i0 + 1) % max_delay) * channels + ch];
+                a * (1.0 - frac) + b * frac
+            };
+            samples[idx] = 0.5 * dry + 0.5 * delayed;
+        }
+    }
+}
+
 pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
     filters.iter().any(|filter| {
         matches!(
@@ -658,6 +754,10 @@ pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
                 | AudioFilter::Denoise { .. }
                 | AudioFilter::PitchShift { .. }
                 | AudioFilter::RingMod { .. }
+                | AudioFilter::Delay { .. }
+                | AudioFilter::Tremolo { .. }
+                | AudioFilter::BitCrush { .. }
+                | AudioFilter::Flanger { .. }
         )
     })
 }
@@ -677,6 +777,19 @@ pub fn apply_clip_dsp(
             AudioFilter::RingMod { frequency_hz } => {
                 apply_ring_mod(samples, channels, sample_rate, *frequency_hz)
             }
+            AudioFilter::Delay {
+                time_us,
+                feedback,
+                mix,
+            } => apply_delay(samples, channels, sample_rate, *time_us, *feedback, *mix),
+            AudioFilter::Tremolo { rate_hz, depth } => {
+                apply_tremolo(samples, channels, sample_rate, *rate_hz, *depth)
+            }
+            AudioFilter::BitCrush { bits } => apply_bitcrush(samples, *bits),
+            AudioFilter::Flanger {
+                rate_hz,
+                depth_ms,
+            } => apply_flanger(samples, channels, sample_rate, *rate_hz, *depth_ms),
             _ => {}
         }
     }
@@ -717,6 +830,43 @@ mod tests {
         apply_pitch_shift(&mut samples, 1, -12.0);
         let f = est_freq(&samples[8192..40960], 48_000);
         assert!((180.0..260.0).contains(&f), "expected ~220 Hz, got {f}");
+    }
+
+    #[test]
+    fn delay_echoes_impulse_after_delay_time() {
+        let mut samples = vec![0.0f32; 48_000];
+        samples[0] = 1.0;
+        apply_delay(&mut samples, 1, 48_000, 250_000, 0.5, 1.0);
+        assert!(samples[0].abs() < 0.01, "dry muted at mix=1, got {}", samples[0]);
+        assert!(samples[12_000].abs() > 0.8, "first echo at 250ms, got {}", samples[12_000]);
+        assert!(samples[24_000].abs() > 0.3, "feedback echo, got {}", samples[24_000]);
+    }
+
+    #[test]
+    fn tremolo_modulates_dc() {
+        let mut samples = vec![1.0f32; 48_000];
+        apply_tremolo(&mut samples, 1, 48_000, 5.0, 1.0);
+        let peak = samples.iter().copied().fold(f32::MIN, f32::max);
+        let trough = samples.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(peak > 0.95, "tremolo peak {peak}");
+        assert!(trough < 0.1, "tremolo trough {trough}");
+    }
+
+    #[test]
+    fn bitcrush_quantizes_to_levels() {
+        let mut samples = vec![0.3f32, -0.7, 0.99];
+        apply_bitcrush(&mut samples, 2.0);
+        assert!((samples[0] - 0.5).abs() < 0.01, "got {}", samples[0]);
+        assert!((samples[1] + 0.5).abs() < 0.01, "got {}", samples[1]);
+        assert!((samples[2] - 1.0).abs() < 0.01, "got {}", samples[2]);
+    }
+
+    #[test]
+    fn flanger_preserves_dc_level() {
+        let mut samples = vec![0.8f32; 48_000];
+        apply_flanger(&mut samples, 1, 48_000, 0.25, 3.0);
+        let tail = &samples[40_000..];
+        assert!(tail.iter().all(|s| (s - 0.8).abs() < 0.05), "dc should pass through");
     }
 
     #[test]

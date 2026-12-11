@@ -781,6 +781,102 @@ pub fn apply_sepia(buf: &mut [u8]) {
     }
 }
 
+pub fn apply_invert(buf: &mut [u8]) {
+    for px in buf.as_chunks_mut::<4>().0 {
+        px[0] = 255 - px[0];
+        px[1] = 255 - px[1];
+        px[2] = 255 - px[2];
+    }
+}
+
+pub fn apply_chromatic_aberration(buf: &mut [u8], width: usize, height: usize, offset: f32) {
+    if width == 0 || height == 0 || offset.abs() < 0.01 {
+        return;
+    }
+    let src = buf.to_vec();
+    let cx = (width as f32 - 1.0) / 2.0;
+    let cy = (height as f32 - 1.0) / 2.0;
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let ux = dx / len;
+            let uy = dy / len;
+            let idx = (y * width + x) * 4;
+            let r = bilinear(&src, width, height, x as f32 + ux * offset, y as f32 + uy * offset);
+            let b = bilinear(&src, width, height, x as f32 - ux * offset, y as f32 - uy * offset);
+            buf[idx] = r[0].round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = b[2].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+pub fn apply_swirl(buf: &mut [u8], width: usize, height: usize, amount: f32) {
+    if width == 0 || height == 0 || amount.abs() < 0.001 {
+        return;
+    }
+    let src = buf.to_vec();
+    let cx = (width as f32 - 1.0) / 2.0;
+    let cy = (height as f32 - 1.0) / 2.0;
+    let radius = (width.min(height) as f32 * 0.5).max(1.0);
+    for y in 0..height {
+        for x in 0..width {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+            let r2 = dx * dx + dy * dy;
+            let falloff = (-r2 / (radius * radius)).exp();
+            let angle = amount * falloff;
+            let (sin, cos) = angle.sin_cos();
+            let sx = cx + dx * cos - dy * sin;
+            let sy = cy + dx * sin + dy * cos;
+            let p = bilinear(&src, width, height, sx, sy);
+            let idx = (y * width + x) * 4;
+            buf[idx] = p[0].round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = p[1].round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = p[2].round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = p[3].round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+pub fn apply_edge_detect(buf: &mut [u8], width: usize, height: usize) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let src = buf.to_vec();
+    let lum = |x: usize, y: usize| -> f32 {
+        let cx = x.min(width - 1);
+        let cy = y.min(height - 1);
+        let i = (cy * width + cx) * 4;
+        0.299 * src[i] as f32 + 0.587 * src[i + 1] as f32 + 0.114 * src[i + 2] as f32
+    };
+    for y in 0..height {
+        for x in 0..width {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(width - 1);
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(height - 1);
+            let tl = lum(xm, ym);
+            let tm = lum(x, ym);
+            let tr = lum(xp, ym);
+            let ml = lum(xm, y);
+            let mr = lum(xp, y);
+            let bl = lum(xm, yp);
+            let bm = lum(x, yp);
+            let br = lum(xp, yp);
+            let gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+            let gy = (bl + 2.0 * bm + br) - (tl + 2.0 * tm + tr);
+            let mag = (gx * gx + gy * gy).sqrt().clamp(0.0, 255.0) as u8;
+            let idx = (y * width + x) * 4;
+            buf[idx] = mag;
+            buf[idx + 1] = mag;
+            buf[idx + 2] = mag;
+            buf[idx + 3] = 255;
+        }
+    }
+}
+
 pub fn scale_alpha(buf: &mut [u8], factor: f32) {
     let a = factor.clamp(0.0, 1.0);
     for px in buf.as_chunks_mut::<4>().0 {
@@ -1300,6 +1396,52 @@ mod lut_tests {
 
         let long = CubeLut::parse("LUT_1D_SIZE 2\n0 0 0\n1 1 1\n0.5 0.5 0.5\n");
         assert!(matches!(long, Err(LutError::EntryCount { .. })));
+    }
+
+    #[test]
+    fn invert_flips_rgb_keeps_alpha() {
+        let mut buf = vec![10u8, 200, 30, 128];
+        apply_invert(&mut buf);
+        assert_eq!(buf, vec![245, 55, 225, 128]);
+    }
+
+    #[test]
+    fn swirl_zero_amount_is_identity() {
+        let mut buf: Vec<u8> = (0..16u8).map(|i| i.wrapping_mul(37)).collect();
+        let orig = buf.clone();
+        apply_swirl(&mut buf, 2, 2, 0.0);
+        assert_eq!(buf, orig);
+    }
+
+    #[test]
+    fn chromatic_aberration_zero_offset_is_identity() {
+        let mut buf: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(53)).collect();
+        let orig = buf.clone();
+        apply_chromatic_aberration(&mut buf, 4, 4, 0.0);
+        assert_eq!(buf, orig);
+    }
+
+    #[test]
+    fn edge_detect_flat_is_black_and_step_is_bright() {
+        let mut flat = vec![128u8; 5 * 5 * 4];
+        apply_edge_detect(&mut flat, 5, 5);
+        assert!(flat.iter().step_by(4).all(|v| *v == 0));
+
+        let mut step = vec![0u8; 5 * 5 * 4];
+        for y in 0..5 {
+            for x in 2..5 {
+                let i = (y * 5 + x) * 4;
+                step[i] = 255;
+                step[i + 1] = 255;
+                step[i + 2] = 255;
+                step[i + 3] = 255;
+            }
+        }
+        apply_edge_detect(&mut step, 5, 5);
+        let edge = step[(2 * 5 + 2) * 4] as i32;
+        let far = step[(2 * 5 + 0) * 4] as i32;
+        assert!(edge > 200, "edge should be bright, got {edge}");
+        assert!(far < 50, "far from edge should be dark, got {far}");
     }
 
     #[test]

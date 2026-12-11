@@ -1692,6 +1692,12 @@ pub(crate) fn apply_video_filters(
                 _ => filters::mosaic_square(pixels, w, h, *size),
             },
             VideoFilter::Sepia => filters::apply_sepia(pixels),
+            VideoFilter::Invert => filters::apply_invert(pixels),
+            VideoFilter::ChromaticAberration { offset } => {
+                filters::apply_chromatic_aberration(pixels, w, h, *offset)
+            }
+            VideoFilter::Swirl { amount } => filters::apply_swirl(pixels, w, h, *amount),
+            VideoFilter::EdgeDetect => filters::apply_edge_detect(pixels, w, h),
             VideoFilter::Blur {
                 radius,
                 kind,
