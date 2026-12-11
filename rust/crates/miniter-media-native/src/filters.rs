@@ -789,6 +789,16 @@ pub fn apply_invert(buf: &mut [u8]) {
     }
 }
 
+pub fn apply_solarize(buf: &mut [u8]) {
+    for px in buf.as_chunks_mut::<4>().0 {
+        for c in 0..3 {
+            if px[c] >= 128 {
+                px[c] = 255 - px[c];
+            }
+        }
+    }
+}
+
 pub fn apply_chromatic_aberration(buf: &mut [u8], width: usize, height: usize, offset: f32) {
     if width == 0 || height == 0 || offset.abs() < 0.01 {
         return;
@@ -1403,6 +1413,13 @@ mod lut_tests {
         let mut buf = vec![10u8, 200, 30, 128];
         apply_invert(&mut buf);
         assert_eq!(buf, vec![245, 55, 225, 128]);
+    }
+
+    #[test]
+    fn solarize_inverts_upper_half_only() {
+        let mut buf = vec![100u8, 128, 255, 200];
+        apply_solarize(&mut buf);
+        assert_eq!(buf, vec![100, 127, 0, 200]);
     }
 
     #[test]

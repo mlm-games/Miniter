@@ -221,6 +221,8 @@ pub enum VideoFilter {
     },
     /// Invert RGB (alpha preserved).
     Invert,
+    /// Solarize: values at or above mid-grey invert (255 - v), below pass through.
+    Solarize,
     /// Radial chromatic aberration: R and B channels sampled along the
     /// offset direction from frame center by `offset` pixels.
     ChromaticAberration {
@@ -511,6 +513,22 @@ pub enum AudioFilter {
         #[serde(default = "default_flanger_depth_ms")]
         depth_ms: f32,
     },
+    /// Chorus: widened modulated-delay ensemble around a `depth_ms`
+    /// sweep on a 20 ms base delay, wet level `mix` (0..1).
+    Chorus {
+        #[serde(default = "default_chorus_rate_hz")]
+        rate_hz: f32,
+        #[serde(default = "default_chorus_depth_ms")]
+        depth_ms: f32,
+        #[serde(default = "default_chorus_mix")]
+        mix: f32,
+    },
+    /// Soft-clipping drive distortion, `drive` >= 1 (tanh waveshape,
+    /// loudness-normalized so small signals stay near unity).
+    Distortion {
+        #[serde(default = "default_distortion_drive")]
+        drive: f32,
+    },
 }
 
 fn default_ducking_amount() -> f32 {
@@ -567,6 +585,22 @@ fn default_flanger_rate_hz() -> f32 {
 
 fn default_flanger_depth_ms() -> f32 {
     3.0
+}
+
+fn default_chorus_rate_hz() -> f32 {
+    0.3
+}
+
+fn default_chorus_depth_ms() -> f32 {
+    8.0
+}
+
+fn default_chorus_mix() -> f32 {
+    0.5
+}
+
+fn default_distortion_drive() -> f32 {
+    4.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

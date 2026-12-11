@@ -745,6 +745,55 @@ fn apply_flanger(
     }
 }
 
+fn apply_chorus(
+    samples: &mut [f32],
+    channels: usize,
+    sample_rate: u32,
+    rate_hz: f32,
+    depth_ms: f32,
+    mix: f32,
+) {
+    if channels == 0 || sample_rate == 0 {
+        return;
+    }
+    let mix = mix.clamp(0.0, 1.0);
+    let base_frames = sample_rate as f32 * 0.020;
+    let depth_frames = (depth_ms.clamp(0.0, 30.0) / 1000.0 * sample_rate as f32).max(1.0);
+    let max_delay = (base_frames + depth_frames).ceil() as usize + 2;
+    let rate = rate_hz.clamp(0.05, 10.0);
+    let step = 2.0 * std::f32::consts::PI * rate / sample_rate as f32;
+    let mut buffer = vec![0.0f32; max_delay * channels];
+    for frame in 0..samples.len() / channels {
+        let lfo = 0.5 + 0.5 * (step * frame as f32).sin();
+        let delay = base_frames + depth_frames * lfo;
+        let pos = frame % max_delay;
+        let read_f = frame as f32 - delay;
+        for ch in 0..channels {
+            let idx = frame * channels + ch;
+            let dry = samples[idx];
+            buffer[pos * channels + ch] = dry;
+            let delayed = if read_f < 0.0 {
+                0.0
+            } else {
+                let i0 = read_f.floor() as usize;
+                let frac = read_f - i0 as f32;
+                let a = buffer[(i0 % max_delay) * channels + ch];
+                let b = buffer[((i0 + 1) % max_delay) * channels + ch];
+                a * (1.0 - frac) + b * frac
+            };
+            samples[idx] = dry * (1.0 - mix) + delayed * mix;
+        }
+    }
+}
+
+fn apply_distortion(samples: &mut [f32], drive: f32) {
+    let drive = drive.clamp(1.0, 50.0);
+    let norm = drive.tanh();
+    for s in samples.iter_mut() {
+        *s = ((drive * *s).tanh() / norm).clamp(-1.0, 1.0);
+    }
+}
+
 pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
     filters.iter().any(|filter| {
         matches!(
@@ -758,6 +807,8 @@ pub fn has_clip_dsp(filters: &[AudioFilter]) -> bool {
                 | AudioFilter::Tremolo { .. }
                 | AudioFilter::BitCrush { .. }
                 | AudioFilter::Flanger { .. }
+                | AudioFilter::Chorus { .. }
+                | AudioFilter::Distortion { .. }
         )
     })
 }
@@ -790,6 +841,12 @@ pub fn apply_clip_dsp(
                 rate_hz,
                 depth_ms,
             } => apply_flanger(samples, channels, sample_rate, *rate_hz, *depth_ms),
+            AudioFilter::Chorus {
+                rate_hz,
+                depth_ms,
+                mix,
+            } => apply_chorus(samples, channels, sample_rate, *rate_hz, *depth_ms, *mix),
+            AudioFilter::Distortion { drive } => apply_distortion(samples, *drive),
             _ => {}
         }
     }
@@ -867,6 +924,23 @@ mod tests {
         apply_flanger(&mut samples, 1, 48_000, 0.25, 3.0);
         let tail = &samples[40_000..];
         assert!(tail.iter().all(|s| (s - 0.8).abs() < 0.05), "dc should pass through");
+    }
+
+    #[test]
+    fn chorus_mix_zero_is_dry_and_dc_passes() {
+        let mut samples = vec![0.8f32; 48_000];
+        apply_chorus(&mut samples, 1, 48_000, 0.3, 8.0, 0.5);
+        let tail = &samples[40_000..];
+        assert!(tail.iter().all(|s| (s - 0.8).abs() < 0.05), "chorus dc tail drifted");
+    }
+
+    #[test]
+    fn distortion_boosts_small_signal_and_clamps() {
+        let mut samples = vec![0.1f32, -0.1, 1.0, -1.0];
+        apply_distortion(&mut samples, 10.0);
+        assert!(samples[0] > 0.3, "small signal boosted, got {}", samples[0]);
+        assert!(samples[1] < -0.3, "negative boosted, got {}", samples[1]);
+        assert!(samples[2].abs() <= 1.0 && samples[3].abs() <= 1.0);
     }
 
     #[test]

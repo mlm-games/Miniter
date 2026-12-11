@@ -1693,6 +1693,7 @@ pub(crate) fn apply_video_filters(
             },
             VideoFilter::Sepia => filters::apply_sepia(pixels),
             VideoFilter::Invert => filters::apply_invert(pixels),
+            VideoFilter::Solarize => filters::apply_solarize(pixels),
             VideoFilter::ChromaticAberration { offset } => {
                 filters::apply_chromatic_aberration(pixels, w, h, *offset)
             }
