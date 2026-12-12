@@ -5,6 +5,7 @@ pub mod keyframe;
 pub mod marker;
 pub mod mask;
 pub mod project;
+pub mod shape;
 pub mod text_overlay;
 pub mod time;
 pub mod timeline;
@@ -29,6 +30,7 @@ pub use mask::{
     MaskSource, MaskTransform, MaskVertex,
 };
 pub use project::{Project, ProjectId, ProjectMeta};
+pub use shape::{ShapeClip, ShapeKind, ShapeStyle};
 pub use text_overlay::{TextAlignment, TextOverlay, TextStyle};
 pub use time::{MediaDuration, TimeRange, Timestamp};
 pub use timeline::Timeline;

@@ -2764,6 +2764,12 @@ fn render_node(
             filters::scale_alpha(&mut img, *opacity);
             Ok(img)
         }
+        RenderNode::Shape { style, opacity } => {
+            let mut img = render_shape_overlay(style, width, height);
+            filters::scale_alpha(&mut img, *opacity);
+            Ok(img)
+        }
+
         RenderNode::Subtitle {
             source_path,
             source_pts,

@@ -667,6 +667,20 @@ pub fn apply(state: &mut EditorState, cmd: EditCommand) -> Result<EditCommand, A
             }
         }
 
+        EditCommand::UpdateShapeStyle { clip_id, style } => {
+            let clip = find_clip_mut(state, clip_id)?;
+            match &mut clip.kind {
+                ClipKind::Shape(s) => {
+                    let old = std::mem::replace(&mut s.style, style);
+                    Ok(EditCommand::UpdateShapeStyle {
+                        clip_id,
+                        style: old,
+                    })
+                }
+                _ => Err(ApplyError::WrongClipKind(clip_id)),
+            }
+        }
+
         EditCommand::SetSubtitleFont { clip_id, font_path } => {
             let clip = find_clip_mut(state, clip_id)?;
             match &mut clip.kind {

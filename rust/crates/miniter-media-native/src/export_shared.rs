@@ -11,6 +11,7 @@ use miniter_domain::mask::{
     BlendMode, MaskComposition, MaskEffect, MaskMode, MaskOperation, MaskPoint, MaskShape,
     MaskSource, MaskTransform, MaskVertex,
 };
+use miniter_domain::shape::{ShapeKind, ShapeStyle};
 use miniter_domain::text_overlay::{TextAlignment, TextOverlay};
 use miniter_domain::time::TimeRange;
 use miniter_domain::transition::TransitionKind;
@@ -1858,6 +1859,233 @@ pub(crate) fn render_text_overlay_with_files(
         return render_text_overlay_curved(overlay, width, height, font_path, registered_files);
     }
     render_text_overlay_straight(overlay, width, height, font_path, registered_files)
+}
+
+pub(crate) fn render_shape_overlay(
+    style: &ShapeStyle,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
+    let mut canvas = transparent_rgba(width, height);
+    if width == 0 || height == 0 {
+        return canvas;
+    }
+    let w = width as f32;
+    let h = height as f32;
+    let cx = style.position_x.clamp(0.0, 1.0) * w;
+    let cy = style.position_y.clamp(0.0, 1.0) * h;
+    let sw = (style.width.max(0.0) * h).max(1.0);
+    let sh = (style.resolved_height() * h).max(1.0);
+    let fill = parse_argb_hex(&style.fill_color, [255, 255, 255, 255]);
+    let stroke = style
+        .stroke_color
+        .as_ref()
+        .map(|c| parse_argb_hex(c, [0, 0, 0, 255]));
+    let mut stroke_half = (style.stroke_width.max(0.0) * h) / 2.0;
+    if matches!(style.kind, ShapeKind::Line) && stroke_half <= 0.0 {
+        stroke_half = (0.015 * h) / 2.0;
+    }
+    let line_color = stroke.unwrap_or(fill);
+    let pts = shape_polygon(style, sw, sh);
+    if pts.is_empty() {
+        return canvas;
+    }
+    let closed = !matches!(style.kind, ShapeKind::Line);
+    let rot = style.rotation.to_radians();
+    let (sin_r, cos_r) = rot.sin_cos();
+    let margin = stroke_half + 2.0;
+    let x0 = (cx - sw / 2.0 - margin).floor().max(0.0) as i32;
+    let x1 = (cx + sw / 2.0 + margin).ceil().min(w) as i32;
+    let y0 = (cy - sh / 2.0 - margin).floor().max(0.0) as i32;
+    let y1 = (cy + sh / 2.0 + margin).ceil().min(h) as i32;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let mut fill_cov = 0.0f32;
+            let mut stroke_cov = 0.0f32;
+            for sy in 0..2 {
+                for sx in 0..2 {
+                    let gx = px as f32 + 0.25 + sx as f32 * 0.5;
+                    let gy = py as f32 + 0.25 + sy as f32 * 0.5;
+                    let dx = gx - cx;
+                    let dy = gy - cy;
+                    let lx = dx * cos_r + dy * sin_r;
+                    let ly = -dx * sin_r + dy * cos_r;
+                    if closed {
+                        if shape_contains(style, &pts, sw, sh, lx, ly) {
+                            fill_cov += 0.25;
+                        }
+                        if stroke.is_some() && stroke_half > 0.0 {
+                            if shape_edge_distance(&pts, lx, ly) <= stroke_half {
+                                stroke_cov += 0.25;
+                            }
+                        }
+                    } else if shape_edge_distance(&pts, lx, ly) <= stroke_half {
+                        stroke_cov += 0.25;
+                    }
+                }
+            }
+            if fill_cov <= 0.0 && stroke_cov <= 0.0 {
+                continue;
+            }
+            let idx = (py as usize * width + px as usize) * 4;
+            let mut acc = [0.0f32; 4];
+            let over = |acc: &mut [f32; 4], col: [u8; 4], cov: f32| {
+                if cov <= 0.0 {
+                    return;
+                }
+                let sa = col[3] as f32 / 255.0 * cov;
+                let da = acc[3];
+                let oa = sa + da * (1.0 - sa);
+                if oa <= 0.0 {
+                    return;
+                }
+                for i in 0..3 {
+                    acc[i] = (col[i] as f32 * sa + acc[i] * da * (1.0 - sa)) / oa;
+                }
+                acc[3] = oa;
+            };
+            if closed {
+                over(&mut acc, fill, fill_cov);
+                if let Some(sc) = stroke {
+                    over(&mut acc, sc, stroke_cov);
+                }
+            } else {
+                over(&mut acc, line_color, stroke_cov);
+            }
+            canvas[idx] = acc[0].round().clamp(0.0, 255.0) as u8;
+            canvas[idx + 1] = acc[1].round().clamp(0.0, 255.0) as u8;
+            canvas[idx + 2] = acc[2].round().clamp(0.0, 255.0) as u8;
+            canvas[idx + 3] = (acc[3] * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    canvas
+}
+
+fn shape_polygon(style: &ShapeStyle, sw: f32, sh: f32) -> Vec<(f32, f32)> {
+    let hw = sw / 2.0;
+    let hh = sh / 2.0;
+    match style.kind {
+        ShapeKind::Square => vec![
+            (-hw, -hh),
+            (hw, -hh),
+            (hw, hh),
+            (-hw, hh),
+        ],
+        ShapeKind::Circle => (0..48)
+            .map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / 48.0;
+                (a.cos() * hw, a.sin() * hh)
+            })
+            .collect(),
+        ShapeKind::Triangle => vec![(0.0, -hh), (-hw, hh), (hw, hh)],
+        ShapeKind::Parallelogram => {
+            let lean = sw * 0.25;
+            vec![
+                (-hw + lean, -hh),
+                (hw, -hh),
+                (hw - lean, hh),
+                (-hw, hh),
+            ]
+        }
+        ShapeKind::Trapezoid => {
+            let tw = sw * 0.275;
+            vec![(-tw, -hh), (tw, -hh), (hw, hh), (-hw, hh)]
+        }
+        ShapeKind::Line => vec![(-hw, 0.0), (hw, 0.0)],
+        ShapeKind::Arrow => {
+            let shaft = sh * 0.18;
+            let head = sh * 0.5;
+            vec![
+                (-hw, -shaft),
+                (hw - head, -shaft),
+                (hw - head, -hh),
+                (hw, 0.0),
+                (hw - head, hh),
+                (hw - head, shaft),
+                (-hw, shaft),
+            ]
+        }
+        ShapeKind::Polygon => {
+            let n = style.sides.clamp(3, 12).max(3);
+            (0..n)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::TAU * i as f32 / n as f32;
+                    (a.cos() * hw, a.sin() * hh)
+                })
+                .collect()
+        }
+        ShapeKind::Star => {
+            let n = style.points.clamp(3, 24).max(3);
+            let inner = style.inner_radius.clamp(0.05, 1.0);
+            (0..n * 2)
+                .map(|i| {
+                    let r = if i % 2 == 0 { 1.0 } else { inner };
+                    let a = -std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::TAU * (i / 2) as f32 / n as f32
+                        + if i % 2 == 0 {
+                            0.0
+                        } else {
+                            std::f32::consts::PI / n as f32
+                        };
+                    (a.cos() * hw * r, a.sin() * hh * r)
+                })
+                .collect()
+        }
+        ShapeKind::Heart => (0..64)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 64.0;
+                let x = 16.0 * t.sin().powi(3);
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos()
+                    - (4.0 * t).cos();
+                (x / 32.0 * sw, -y / 29.0 * sh)
+            })
+            .collect(),
+    }
+}
+
+fn shape_contains(style: &ShapeStyle, pts: &[(f32, f32)], sw: f32, sh: f32, x: f32, y: f32) -> bool {
+    if matches!(style.kind, ShapeKind::Square) && style.corner_radius > 0.0 {
+        let r = style.corner_radius.clamp(0.0, 1.0) * (sw.min(sh) / 2.0);
+        let qx = x.abs() - (sw / 2.0 - r);
+        let qy = y.abs() - (sh / 2.0 - r);
+        let ax = qx.max(0.0);
+        let ay = qy.max(0.0);
+        return (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - r <= 0.0;
+    }
+    let mut inside = false;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn shape_edge_distance(pts: &[(f32, f32)], x: f32, y: f32) -> f32 {
+    let mut best = f32::INFINITY;
+    let n = pts.len();
+    let edges = if n == 2 { 1 } else { n };
+    for i in 0..edges {
+        let (ax, ay) = pts[i];
+        let (bx, by) = pts[(i + 1) % n];
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ex = ax + dx * t - x;
+        let ey = ay + dy * t - y;
+        best = best.min((ex * ex + ey * ey).sqrt());
+    }
+    best
 }
 
 fn render_text_overlay_straight(

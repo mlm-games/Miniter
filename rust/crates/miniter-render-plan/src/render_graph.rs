@@ -8,6 +8,7 @@ use miniter_domain::export::SubtitleMode;
 use miniter_domain::filter::{VideoEffect, VideoFilter};
 use miniter_domain::keyframe::KeyframeCurve;
 use miniter_domain::mask::{BlendMode, MaskEffect, MaskShape, MaskSource};
+use miniter_domain::shape::ShapeStyle;
 use miniter_domain::param;
 use miniter_domain::text_overlay::{TextOverlay, TextStyle};
 use miniter_domain::time::{MediaDuration, Timestamp};
@@ -34,6 +35,10 @@ pub enum RenderNode {
     },
     Text {
         overlay: TextOverlay,
+        opacity: f32,
+    },
+    Shape {
+        style: ShapeStyle,
         opacity: f32,
     },
     Subtitle {
@@ -698,6 +703,27 @@ fn node_for_clip(
                 opacity,
             })
         }
+        ClipKind::Shape(shape) => {
+            let mut opacity = clip_opacity_at(clip, local_offset);
+            let mut modified = shape.style.clone();
+            if let Some(x) = clip
+                .keyframes
+                .evaluate(param::TEXT_POSITION_X, local_offset)
+            {
+                modified.position_x = x;
+            }
+            if let Some(y) = clip
+                .keyframes
+                .evaluate(param::TEXT_POSITION_Y, local_offset)
+            {
+                modified.position_y = y;
+            }
+            apply_opacity_from_clip_transitions(clip, t, &mut opacity);
+            Some(RenderNode::Shape {
+                style: modified,
+                opacity,
+            })
+        }
         ClipKind::Subtitle(sub) => {
             let mut opacity = clip_opacity_at(clip, local_offset);
             apply_opacity_from_clip_transitions(clip, t, &mut opacity);
@@ -844,6 +870,7 @@ fn scale_node_opacity(node: &mut RenderNode, factor: f32) {
     match node {
         RenderNode::VideoFrame { opacity, .. }
         | RenderNode::Text { opacity, .. }
+        | RenderNode::Shape { opacity, .. }
         | RenderNode::Subtitle { opacity, .. } => {
             *opacity = (*opacity * factor).clamp(0.0, 1.0);
         }

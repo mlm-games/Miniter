@@ -1,6 +1,7 @@
 use crate::filter::{AudioFilter, VideoEffect};
 use crate::keyframe::{KeyframeCurve, param};
 use crate::mask::{BlendMode, MaskEffect};
+use crate::shape::ShapeClip;
 use crate::text_overlay::TextOverlay;
 use crate::time::{MediaDuration, Timestamp, scale_us_round};
 use crate::transition::Transition;
@@ -37,6 +38,7 @@ pub enum ClipKind {
     Text(TextOverlay),
     Subtitle(SubtitleClip),
     Adjustment(AdjustmentClip),
+    Shape(ShapeClip),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

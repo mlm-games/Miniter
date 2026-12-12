@@ -35,6 +35,7 @@ impl TrackKind {
             (TrackKind::Video, ClipKind::Adjustment(_)) => true,
             (TrackKind::Audio, ClipKind::Audio(_)) => true,
             (TrackKind::Text, ClipKind::Text(_)) => true,
+            (TrackKind::Text, ClipKind::Shape(_)) => true,
             (TrackKind::Subtitle, ClipKind::Subtitle(_)) => true,
             _ => false,
         }

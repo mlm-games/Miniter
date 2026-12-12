@@ -4,6 +4,7 @@ use miniter_domain::export::{ExportProfile, ExportRange};
 use miniter_domain::filter::{AudioFilter, VideoEffect};
 use miniter_domain::marker::{Marker, MarkerId};
 use miniter_domain::mask::{BlendMode, MaskEffect};
+use miniter_domain::shape::ShapeStyle;
 use miniter_domain::text_overlay::TextStyle;
 use miniter_domain::time::{MediaDuration, Timestamp};
 use miniter_domain::track::{TrackId, TrackKind};
@@ -198,6 +199,10 @@ pub enum EditCommand {
     UpdateTextStyle {
         clip_id: ClipId,
         style: TextStyle,
+    },
+    UpdateShapeStyle {
+        clip_id: ClipId,
+        style: ShapeStyle,
     },
     SetSubtitleFont {
         clip_id: ClipId,

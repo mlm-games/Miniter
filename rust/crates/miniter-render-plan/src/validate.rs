@@ -71,7 +71,9 @@ fn validate_node(node: &RenderNode, t: Timestamp, out: &mut Vec<PlanViolation>) 
             validate_node(bottom, t, out);
             validate_node(top, t, out);
         }
-        RenderNode::Text { opacity, .. } | RenderNode::Subtitle { opacity, .. } => {
+        RenderNode::Text { opacity, .. }
+        | RenderNode::Shape { opacity, .. }
+        | RenderNode::Subtitle { opacity, .. } => {
             check_opacity(t, *opacity, out);
             if let RenderNode::Subtitle {
                 source_pts,

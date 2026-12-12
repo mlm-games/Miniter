@@ -1532,6 +1532,12 @@ fn render_node(
             Ok(img)
         }
 
+        RenderNode::Shape { style, opacity } => {
+            let mut img = render_shape_overlay(style, width, height);
+            filters::scale_alpha(&mut img, *opacity);
+            Ok(img)
+        }
+
         RenderNode::Subtitle {
             source_path,
             source_pts,
@@ -2312,6 +2318,7 @@ fn preview_sources_key(root: &RenderNode) -> u64 {
                 mix(hash, clip_id.0.as_bytes());
                 mix(hash, source_path.as_bytes());
             }
+            RenderNode::Shape { style, .. } => mix(hash, format!("{style:?}").as_bytes()),
             RenderNode::Subtitle { source_path, .. } => mix(hash, source_path.as_bytes()),
             RenderNode::Stack(children) => {
                 for child in children {

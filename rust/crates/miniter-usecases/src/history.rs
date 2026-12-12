@@ -37,6 +37,7 @@ fn coalesce(last: &EditCommand, new: &EditCommand) -> bool {
             clip_id == nid
         }
         (UpdateTextStyle { clip_id, .. }, UpdateTextStyle { clip_id: nid, .. }) => clip_id == nid,
+        (UpdateShapeStyle { clip_id, .. }, UpdateShapeStyle { clip_id: nid, .. }) => clip_id == nid,
         (RenameTrack { track_id, .. }, RenameTrack { track_id: nid, .. }) => track_id == nid,
         (
             UpdateKeyframe { clip_id, index, .. },
