@@ -2041,6 +2041,7 @@ fn shape_polygon(style: &ShapeStyle, sw: f32, sh: f32) -> Vec<(f32, f32)> {
                 (x / 32.0 * sw, -y / 29.0 * sh)
             })
             .collect(),
+        _ => vec![(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)],
     }
 }
 
