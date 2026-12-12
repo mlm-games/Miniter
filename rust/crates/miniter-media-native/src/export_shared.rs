@@ -1877,6 +1877,12 @@ pub(crate) fn render_shape_overlay(
     let sw = (style.width.max(0.0) * h).max(1.0);
     let sh = (style.resolved_height() * h).max(1.0);
     let fill = parse_argb_hex(&style.fill_color, [255, 255, 255, 255]);
+    let gradient_end = style
+        .gradient_end
+        .as_ref()
+        .map(|c| parse_argb_hex(c, fill));
+    let grad_rad = style.gradient_angle.to_radians();
+    let (grad_dy, grad_dx) = grad_rad.sin_cos();
     let stroke = style
         .stroke_color
         .as_ref()
@@ -1901,6 +1907,7 @@ pub(crate) fn render_shape_overlay(
     for py in y0..y1 {
         for px in x0..x1 {
             let mut fill_cov = 0.0f32;
+            let mut fill_sum = [0.0f32; 4];
             let mut stroke_cov = 0.0f32;
             for sy in 0..2 {
                 for sx in 0..2 {
@@ -1913,6 +1920,32 @@ pub(crate) fn render_shape_overlay(
                     if closed {
                         if shape_contains(style, &pts, sw, sh, lx, ly) {
                             fill_cov += 0.25;
+                            let fc = match gradient_end {
+                                Some(end) => {
+                                    let span = sw.max(sh).max(1.0);
+                                    let t = if style.gradient_radial {
+                                        (lx * lx + ly * ly).sqrt() / (span / 2.0)
+                                    } else {
+                                        (lx * grad_dx + ly * grad_dy) / span + 0.5
+                                    }
+                                    .clamp(0.0, 1.0);
+                                    [
+                                        fill[0] as f32 + (end[0] as f32 - fill[0] as f32) * t,
+                                        fill[1] as f32 + (end[1] as f32 - fill[1] as f32) * t,
+                                        fill[2] as f32 + (end[2] as f32 - fill[2] as f32) * t,
+                                        fill[3] as f32 + (end[3] as f32 - fill[3] as f32) * t,
+                                    ]
+                                }
+                                None => [
+                                    fill[0] as f32,
+                                    fill[1] as f32,
+                                    fill[2] as f32,
+                                    fill[3] as f32,
+                                ],
+                            };
+                            for i in 0..4 {
+                                fill_sum[i] += fc[i];
+                            }
                         }
                         if stroke.is_some() && stroke_half > 0.0 {
                             if shape_edge_distance(&pts, lx, ly) <= stroke_half {
@@ -1945,7 +1978,16 @@ pub(crate) fn render_shape_overlay(
                 acc[3] = oa;
             };
             if closed {
-                over(&mut acc, fill, fill_cov);
+                if fill_cov > 0.0 {
+                    let n = fill_cov * 4.0;
+                    let avg = [
+                        (fill_sum[0] / n).round().clamp(0.0, 255.0) as u8,
+                        (fill_sum[1] / n).round().clamp(0.0, 255.0) as u8,
+                        (fill_sum[2] / n).round().clamp(0.0, 255.0) as u8,
+                        (fill_sum[3] / n).round().clamp(0.0, 255.0) as u8,
+                    ];
+                    over(&mut acc, avg, fill_cov);
+                }
                 if let Some(sc) = stroke {
                     over(&mut acc, sc, stroke_cov);
                 }

@@ -41,6 +41,15 @@ pub struct ShapeStyle {
     pub kind: ShapeKind,
     /// Fill colour as an ARGB hex string, like text colours.
     pub fill_color: String,
+    /// Gradient end colour as an ARGB hex string; `None` is a flat fill.
+    #[serde(default)]
+    pub gradient_end: Option<String>,
+    /// Gradient direction in degrees: 0 runs left to right.
+    #[serde(default)]
+    pub gradient_angle: f32,
+    /// Radial gradient from the centre instead of linear.
+    #[serde(default)]
+    pub gradient_radial: bool,
     pub stroke_color: Option<String>,
     /// Stroke thickness as a share of frame height.
     #[serde(default)]
@@ -86,6 +95,9 @@ impl Default for ShapeStyle {
         Self {
             kind: ShapeKind::Square,
             fill_color: "FFFFD75E".into(),
+            gradient_end: None,
+            gradient_angle: 0.0,
+            gradient_radial: false,
             stroke_color: None,
             stroke_width: 0.0,
             width: 0.3,
