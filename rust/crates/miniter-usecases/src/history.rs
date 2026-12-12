@@ -75,6 +75,16 @@ fn coalesce(last: &EditCommand, new: &EditCommand) -> bool {
     }
 }
 
+fn batch_pair(last: &EditCommand, new: &EditCommand) -> bool {
+    match (last, new) {
+        (
+            EditCommand::Batch { label: a, .. },
+            EditCommand::Batch { label: b, .. },
+        ) => a == b && !a.is_empty(),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct OpenTransaction {
     label: String,
@@ -162,7 +172,7 @@ impl History {
                         .zip(t.forward.first())
                         .is_some_and(|(a, b)| {
                             let a = a.clone();
-                            coalesce(&a, b)
+                            coalesce(&a, b) || batch_pair(&a, b)
                         })
             });
         if merge {
@@ -171,6 +181,16 @@ impl History {
             // transactions were branched from.
             self.redo.clear();
             let prev = self.undo.last_mut().expect("merge requires a prior entry");
+            let batch_boundary = prev
+                .forward
+                .last()
+                .zip(t.forward.first())
+                .is_some_and(|(a, b)| batch_pair(a, b));
+            if batch_boundary {
+                let mut inverse = t.inverse;
+                inverse.extend(prev.inverse.drain(..));
+                prev.inverse = inverse;
+            }
             prev.forward.extend(t.forward);
         } else {
             self.push_transaction(Transaction {
@@ -403,6 +423,32 @@ mod tests {
         }
         assert_eq!(h.undo_depth(), 5);
         assert_eq!(h.undo_label(), Some("Rename"));
+    }
+
+    #[test]
+    fn labeled_batches_fold_with_concatenated_inverses() {
+        let mut h = History::new(50);
+        let batch = |label: &str| EditCommand::Batch {
+            label: label.into(),
+            commands: vec![],
+        };
+        for step in ["step1", "step2"] {
+            h.begin("Dynamic trim");
+            h.record(batch("Dynamic trim"), batch(step));
+            h.commit();
+        }
+        assert_eq!(h.undo_depth(), 1);
+        let txn = h.pop_undo().unwrap();
+        assert_eq!(txn.forward().len(), 2);
+        assert_eq!(txn.inverse().len(), 2);
+        match &txn.inverse()[0] {
+            EditCommand::Batch { label, .. } => assert_eq!(label, "step2"),
+            other => panic!("expected newest inverse first, got {other:?}"),
+        }
+        match &txn.inverse()[1] {
+            EditCommand::Batch { label, .. } => assert_eq!(label, "step1"),
+            other => panic!("expected oldest inverse last, got {other:?}"),
+        }
     }
 
     #[test]
