@@ -71,6 +71,9 @@ symphonia-core = { git = "https://github.com/mlm-games/symphonia", package = "sy
 symphonia-format-mkv = { git = "https://github.com/mlm-games/symphonia", package = "symphonia-format-mkv" }
 symphonia-format-isomp4 = { git = "https://github.com/mlm-games/symphonia", package = "symphonia-format-isomp4" }
 
+# NOTE: remove when repose-render-wgpu uses a wesl with deterministic module order (0.6 is). Fixes #33.
+wesl = { git = "https://github.com/mlm-games/wesl-rs", rev = "a712d25605515ac670b5797b574fd5027dfe8cb3", package = "wesl" }
+
 # baabaabaabaabababbababbaa = { path = "../../../Documents/Repos/baa4bababab2baa", package = "baabaabaabaabababbababbaa" }
 # muxfin = { path = "../../../Documents/Repos/muxfin/crates/muxfin" }
 # videoson = { path = "../../../Documents/Repos/videoson/videoson", package = "videoson" }
