@@ -2454,7 +2454,7 @@ dependencies = [
  "miniter-render-plan",
  "miniter-usecases",
  "oporus",
- "repose-text",
+ "repose-text 0.39.58",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
@@ -3345,7 +3345,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3668,7 +3668,7 @@ dependencies = [
  "reassarus-core",
  "repose-core",
  "repose-render-wgpu",
- "repose-text",
+ "repose-text 0.31.28",
  "rustybuzz",
  "smallvec",
  "thiserror",
@@ -3778,7 +3778,7 @@ dependencies = [
  "lyon_tessellation",
  "pollster 1.0.1",
  "repose-core",
- "repose-text",
+ "repose-text 0.31.28",
  "web-time",
  "web-workers",
  "wesl",
@@ -3802,6 +3802,26 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "repose-text"
+version = "0.39.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a67dc41554a9de1058a186c35c54b35018951a647bb422086512e062415199e8"
+dependencies = [
+ "font-awl",
+ "js-sys",
+ "log",
+ "parley",
+ "rapidhash",
+ "skrifa",
+ "swash",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "zeno",
 ]
 
 [[package]]
