@@ -1,3 +1,22 @@
+## v0.10.8
+
+- fix: bump reassarus to 0.2, drop wesl pin
+- fix: bump repose-text to 0.39
+- fix: pin deterministic wesl
+- fix: fold consecutive labeled batches into one undo step
+- feat: shape fill gradients
+- fix: shape kind wildcard for downstream crates
+- feat: shape clip kind end to end
+- feat: voice isolation filter
+- feat: mirror horizontal and vertical filters
+- feat: gate, compressor and limiter audio filters
+- feat: solarize, chorus and distortion filters
+- feat: invert, chromatic aberration, swirl, edge detect, delay, tremolo, bitcrush, flanger
+- feat: subject cutout filter, pitch shift and ring mod audio
+- wasm preview: rebuild decode cache when sources missing
+- Decode frame grabs at requested size
+
+
 ## v0.10.7
 
 - preview: frame server playback, coarse seeks

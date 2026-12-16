@@ -23,6 +23,27 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.8" date="2026-12-16" type="stable">
+      <description>
+        <ul>
+          <li>fix: bump reassarus to 0.2, drop wesl pin</li>
+          <li>fix: bump repose-text to 0.39</li>
+          <li>fix: pin deterministic wesl</li>
+          <li>fix: fold consecutive labeled batches into one undo step</li>
+          <li>feat: shape fill gradients</li>
+          <li>fix: shape kind wildcard for downstream crates</li>
+          <li>feat: shape clip kind end to end</li>
+          <li>feat: voice isolation filter</li>
+          <li>feat: mirror horizontal and vertical filters</li>
+          <li>feat: gate, compressor and limiter audio filters</li>
+          <li>feat: solarize, chorus and distortion filters</li>
+          <li>feat: invert, chromatic aberration, swirl, edge detect, delay, tremolo, bitcrush, flanger</li>
+          <li>feat: subject cutout filter, pitch shift and ring mod audio</li>
+          <li>wasm preview: rebuild decode cache when sources missing</li>
+          <li>Decode frame grabs at requested size</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.10.7" date="2026-12-09" type="stable">
       <description>
         <ul>
