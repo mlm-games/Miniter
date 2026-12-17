@@ -27,7 +27,7 @@ web-time = "1.1.0"
 rtrb = "0.4.1"
 cpal = "0.18"
 rubato = { version = "5.1.1", default-features = false }
-muxfin = { git = "https://github.com/mlm-games/muxfin", rev = "46fd9bc3a905acd984accd052f774e0be68b915d", features = ["media"] }
+muxfin = { git = "https://github.com/mlm-games/muxfin", rev = "b802759c0f110444ac15848d98d898562dddea27", features = ["media"] }
 
 uniffi = { version = "0.32", features = ["wasm-unstable-single-threaded"] }
 wasm-bindgen-futures = "0.4"

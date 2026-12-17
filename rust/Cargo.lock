@@ -2690,7 +2690,7 @@ dependencies = [
 [[package]]
 name = "muxfin"
 version = "0.7.1"
-source = "git+https://github.com/mlm-games/muxfin?rev=46fd9bc3a905acd984accd052f774e0be68b915d#46fd9bc3a905acd984accd052f774e0be68b915d"
+source = "git+https://github.com/mlm-games/muxfin?rev=b802759c0f110444ac15848d98d898562dddea27#b802759c0f110444ac15848d98d898562dddea27"
 dependencies = [
  "bytes",
  "mkv-element",
