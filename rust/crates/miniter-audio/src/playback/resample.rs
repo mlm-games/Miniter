@@ -136,6 +136,16 @@ impl StreamResampler {
         self.input_frames = 0;
         self.output_frames = 0;
     }
+
+    pub fn process_all(
+        mut self,
+        input: &[f32],
+        channels: usize,
+    ) -> Result<Vec<f32>, ResampleError> {
+        let mut out = self.process(input, channels)?;
+        out.extend(self.flush()?);
+        Ok(out)
+    }
 }
 
 pub fn resample_interleaved(
@@ -144,10 +154,7 @@ pub fn resample_interleaved(
     to: u32,
     channels: usize,
 ) -> Result<Vec<f32>, ResampleError> {
-    let mut resampler = StreamResampler::new(from, to, channels)?;
-    let mut out = resampler.process(input, channels)?;
-    out.extend(resampler.flush()?);
-    Ok(out)
+    StreamResampler::new(from, to, channels)?.process_all(input, channels)
 }
 
 #[cfg(test)]

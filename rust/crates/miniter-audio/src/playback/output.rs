@@ -72,10 +72,7 @@ impl OutputDevice {
         let host = host();
         let device = match id.filter(|s| !s.is_empty()) {
             None => host.default_output_device(),
-            Some(id) => id
-                .parse::<cpal::DeviceId>()
-                .ok()
-                .and_then(|id| host.device_by_id(&id)),
+            Some(id) => host.device_by_id(&id.parse::<cpal::DeviceId>()?),
         }
         .ok_or(OutputError::NoDevice)?;
         let default = device.default_output_config()?;
@@ -126,7 +123,10 @@ impl OutputDevice {
         let healthy = Arc::new(AtomicBool::new(true));
         let status = healthy.clone();
         let error = move |err: cpal::Error| {
-            status.store(false, Ordering::Release);
+            use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+            if !matches!(err.kind(), DeviceChanged | RealtimeDenied | Xrun) {
+                status.store(false, Ordering::Release);
+            }
             log::warn!("audio output: {err}");
         };
         let config = self.config.config();

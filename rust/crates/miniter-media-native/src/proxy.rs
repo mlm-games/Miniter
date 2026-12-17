@@ -223,7 +223,7 @@ pub fn generate_proxy(
         dest,
         opts,
         hardware_acceleration,
-        Some(generation),
+        ProxyMode::Scrub { generation },
         |_| {},
     )
 }
@@ -234,7 +234,13 @@ pub fn generate_source_rate_proxy(
     opts: &ProxyOptions,
     progress: impl FnMut(u32),
 ) -> Result<ProxyStats, ProxyError> {
-    transcode(source, dest, opts, false, None, progress)
+    transcode(source, dest, opts, false, ProxyMode::SourceRate, progress)
+}
+
+#[derive(Clone, Copy)]
+enum ProxyMode {
+    Scrub { generation: u64 },
+    SourceRate,
 }
 
 fn transcode(
@@ -242,10 +248,10 @@ fn transcode(
     dest: &Path,
     opts: &ProxyOptions,
     hardware_acceleration: bool,
-    generation: Option<u64>,
+    mode: ProxyMode,
     mut progress: impl FnMut(u32),
 ) -> Result<ProxyStats, ProxyError> {
-    let cancelled = || generation.is_some_and(|id| GENERATION.load(Ordering::SeqCst) != id);
+    let cancelled = || matches!(mode, ProxyMode::Scrub { generation } if GENERATION.load(Ordering::SeqCst) != generation);
     let mut session = VideoDecodeSession::open(source, hardware_acceleration)?;
     let mut next_frame = || {
         for _ in 0..10_000 {
@@ -260,7 +266,7 @@ fn transcode(
         Err(ProxyError::Stalled)
     };
     let first = next_frame()?.ok_or(ProxyError::NoVideoStream)?;
-    let (width, height) = if generation.is_some() {
+    let (width, height) = if matches!(mode, ProxyMode::Scrub { .. }) {
         proxy_target_size(first.width, first.height, opts.max_dimension)
             .ok_or(ProxyError::InvalidDimensions(first.width, first.height))?
     } else {
@@ -327,7 +333,7 @@ fn transcode(
         let mut next_emit_us = first.pts_us;
         let mut next = Some(first);
         while let Some(frame) = next {
-            if generation.is_none() || frame.pts_us >= next_emit_us {
+            if matches!(mode, ProxyMode::SourceRate) || frame.pts_us >= next_emit_us {
                 next_emit_us = frame.pts_us.saturating_add(frame_interval_us);
                 let scaled = resize_frame(frame, width, height)?;
                 write(encoder.encode_frame(&scaled)?)?;

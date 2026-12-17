@@ -683,13 +683,12 @@ fn apply_normalize(samples: &mut [f32]) {
 
 fn adapt_audio(mut audio: DecodedAudio, config: MixConfig) -> Result<DecodedAudio, ResampleError> {
     if audio.channels != config.channels || audio.sample_rate != config.sample_rate {
-        let mut converter = StreamResampler::new(
+        let converter = StreamResampler::new(
             audio.sample_rate,
             config.sample_rate,
             config.channels as usize,
         )?;
-        audio.samples = converter.process(&audio.samples, audio.channels as usize)?;
-        audio.samples.extend(converter.flush()?);
+        audio.samples = converter.process_all(&audio.samples, audio.channels as usize)?;
         audio.channels = config.channels;
         audio.sample_rate = config.sample_rate;
     }
