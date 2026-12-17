@@ -5,6 +5,7 @@ pub mod dsp;
 pub mod loudness;
 pub mod mix;
 pub mod mp3;
+pub mod playback;
 pub mod probe;
 pub mod util;
 pub mod wav;

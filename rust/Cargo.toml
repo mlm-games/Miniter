@@ -24,6 +24,9 @@ thiserror = "2"
 log = "0.4"
 anyhow = "1"
 web-time = "1.1.0"
+crossbeam-channel = "0.5"
+cpal = "0.18"
+rubato = "5"
 
 uniffi = { version = "0.32", features = ["wasm-unstable-single-threaded"] }
 wasm-bindgen-futures = "0.4"

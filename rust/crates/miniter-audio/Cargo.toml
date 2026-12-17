@@ -23,3 +23,10 @@ symphonia-adapter-oporus.workspace = true
 rusty_mp3.workspace = true
 thiserror.workspace = true
 log.workspace = true
+crossbeam-channel.workspace = true
+cpal = { workspace = true, optional = true }
+rubato = { workspace = true, optional = true }
+
+[features]
+output = ["dep:cpal"]
+resample = ["dep:rubato"]
