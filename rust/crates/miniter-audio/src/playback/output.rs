@@ -14,7 +14,7 @@ impl OutputSample for cpal::I24 {
 
 impl OutputSample for cpal::U24 {
     fn from_f32(sample: f32) -> Self {
-        Self::new_unchecked(u32::from_f32(sample) >> 8)
+        Self::new_unchecked((u32::from_f32(sample) >> 8) as i32)
     }
 }
 
