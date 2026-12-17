@@ -25,5 +25,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo test --locked -p miniter-audio --no-default-features --features output,resample --lib
       - run: cargo test --locked -p miniter-audio --all-features --lib
+      - run: cargo test --locked -p miniter-domain --lib time::tests
       - run: cargo check --locked -p miniter-audio --all-features --target wasm32-unknown-unknown
       - run: cargo test --locked -p miniter-media-native --lib

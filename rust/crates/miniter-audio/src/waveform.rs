@@ -27,7 +27,7 @@ pub enum WaveformError {
 
 pub fn extract_waveform(path: &Path, target_buckets: usize) -> Result<WaveformData, WaveformError> {
     let (mss, ext) = util::open_mss_from_path(path)?;
-    extract_waveform_stream(mss, target_buckets, ext.as_deref())
+    extract_waveform_stream(mss, Buckets::Mono(target_buckets), ext.as_deref())
 }
 
 pub fn extract_waveform_bytes(
@@ -36,15 +36,43 @@ pub fn extract_waveform_bytes(
     extension_hint: Option<&str>,
 ) -> Result<WaveformData, WaveformError> {
     let (mss, ext) = util::open_mss_from_bytes(bytes, extension_hint);
-    extract_waveform_stream(mss, target_buckets, ext.as_deref())
+    extract_waveform_stream(mss, Buckets::Mono(target_buckets), ext.as_deref())
+}
+
+enum Buckets {
+    Mono(usize),
+    EnvelopePerSecond(u32),
+}
+
+pub fn peak_envelope(path: &Path, per_second: u32) -> Result<Vec<f32>, WaveformError> {
+    let (mss, ext) = util::open_mss_from_path(path)?;
+    envelope(mss, ext.as_deref(), per_second)
+}
+
+pub fn peak_envelope_bytes(
+    bytes: &[u8],
+    extension: Option<&str>,
+    per_second: u32,
+) -> Result<Vec<f32>, WaveformError> {
+    let (mss, ext) = util::open_mss_from_bytes(bytes, extension);
+    envelope(mss, ext.as_deref(), per_second)
+}
+
+fn envelope(
+    mss: MediaSourceStream,
+    extension: Option<&str>,
+    per_second: u32,
+) -> Result<Vec<f32>, WaveformError> {
+    let data = extract_waveform_stream(mss, Buckets::EnvelopePerSecond(per_second), extension)?;
+    Ok(data.peaks.into_iter().map(|(_, peak)| peak).collect())
 }
 
 fn extract_waveform_stream(
     mss: MediaSourceStream,
-    target_buckets: usize,
+    buckets: Buckets,
     extension_hint: Option<&str>,
 ) -> Result<WaveformData, WaveformError> {
-    if target_buckets == 0 {
+    if matches!(buckets, Buckets::Mono(0) | Buckets::EnvelopePerSecond(0)) {
         return Err(WaveformError::InvalidBucketCount);
     }
 
@@ -70,14 +98,18 @@ fn extract_waveform_stream(
         .map(|c| c.count() as u16)
         .unwrap_or(1);
 
-    let channels_usize = channels.max(1) as usize;
     let total_samples = track.num_frames.unwrap_or(sample_rate as u64 * 300);
-    let samples_per_bucket = (total_samples / target_buckets as u64).max(1);
+    let samples_per_bucket = match buckets {
+        Buckets::Mono(target) => total_samples / target as u64,
+        Buckets::EnvelopePerSecond(rate) => u64::from(sample_rate / rate),
+    }
+    .max(1);
 
     let mut decoder = crate::codecs::get_codecs()
         .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())?;
 
-    let mut peaks: Vec<(f32, f32)> = Vec::with_capacity(target_buckets);
+    let mut peaks = Vec::new();
+    let mut interleaved = Vec::<f32>::new();
     let mut bucket_min: f32 = 0.0;
     let mut bucket_max: f32 = 0.0;
     let mut bucket_has_value = false;
@@ -92,20 +124,17 @@ fn extract_waveform_stream(
 
         let decoded = decoder.decode(&packet)?;
 
-        let mut interleaved: Vec<f32> = Vec::new();
+        let channels_usize = decoded.spec().channels().count().max(1);
+        interleaved.clear();
         decoded.copy_to_vec_interleaved(&mut interleaved);
 
-        for frame in interleaved.chunks(channels_usize) {
-            let mut mono = 0.0f32;
-            let mut n = 0usize;
-            for &sample in frame {
-                mono += sample;
-                n += 1;
-            }
-            if n == 0 {
-                continue;
-            }
-            mono /= n as f32;
+        for frame in interleaved.chunks_exact(channels_usize) {
+            let mono = match buckets {
+                Buckets::Mono(_) => frame.iter().sum::<f32>() / channels_usize as f32,
+                Buckets::EnvelopePerSecond(_) => {
+                    frame.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()))
+                }
+            };
 
             if !bucket_has_value {
                 bucket_min = mono;
@@ -136,4 +165,19 @@ fn extract_waveform_stream(
         samples_per_bucket,
         peaks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn envelope_keeps_opposite_channels_and_partial_tail() {
+        let mut pcm = vec![0.0; 802];
+        pcm[..2].copy_from_slice(&[1.0, -1.0]);
+        pcm[801] = -0.5;
+        let wav = crate::wav::encode_pcm16_wav(8000, 2, &pcm).unwrap();
+        let peaks = super::peak_envelope_bytes(&wav, Some("wav"), 20).unwrap();
+        assert_eq!(peaks.len(), 2);
+        assert!(peaks[0] > 0.99);
+        assert!((peaks[1] - 0.5).abs() < 0.001);
+    }
 }

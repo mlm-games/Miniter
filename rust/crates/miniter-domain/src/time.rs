@@ -142,6 +142,59 @@ pub fn scale_us_round(us: i64, ratio: f64) -> i64 {
     (us as f64 * ratio).round() as i64
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameRate {
+    num: i64,
+    den: i64,
+}
+
+impl FrameRate {
+    pub fn new(num: i64, den: i64) -> Self {
+        Self {
+            num: num.max(1),
+            den: den.max(1),
+        }
+    }
+
+    pub fn frame_at(self, micros: i64) -> i64 {
+        let divisor = 1_000_000 * i128::from(self.den);
+        saturate((i128::from(micros) * i128::from(self.num)).div_euclid(divisor))
+    }
+
+    pub fn nearest_frame(self, micros: i64) -> i64 {
+        let divisor = 1_000_000 * i128::from(self.den);
+        saturate((i128::from(micros) * i128::from(self.num) + divisor / 2).div_euclid(divisor))
+    }
+
+    fn micros_parts(self, frames: i64) -> (i128, i128) {
+        let scaled = i128::from(frames) * i128::from(self.den);
+        let divisor = i128::from(self.num);
+        let seconds = scaled.div_euclid(divisor);
+        let fraction = scaled.rem_euclid(divisor) * 1_000_000;
+        let whole = i128::from(saturate(seconds)) * 1_000_000 + fraction / divisor;
+        (whole, fraction % divisor)
+    }
+
+    pub fn frame_start_us(self, frame: i64) -> i64 {
+        let (whole, remainder) = self.micros_parts(frame);
+        saturate(whole + i128::from(remainder != 0))
+    }
+
+    pub fn duration_us(self, frames: i64) -> i64 {
+        let (whole, remainder) = self.micros_parts(frames);
+        saturate(whole + i128::from(frames < 0 && remainder != 0))
+    }
+
+    pub fn nearest_us(self, frames: i64) -> i64 {
+        let (whole, remainder) = self.micros_parts(frames);
+        saturate(whole + i128::from(remainder * 2 >= i128::from(self.num)))
+    }
+}
+
+fn saturate(value: i128) -> i64 {
+    value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
 /// Inverse of [`scale_us_round`]: timeline microseconds per source microsecond.
 /// Non-finite or zero ratios pass the value through; callers validate speed.
 pub fn unscale_us_round(us: i64, ratio: f64) -> i64 {
@@ -154,6 +207,19 @@ pub fn unscale_us_round(us: i64, ratio: f64) -> i64 {
 #[cfg(test)]
 mod time_scale_tests {
     use super::*;
+
+    #[test]
+    fn fractional_frame_boundaries_round_trip_without_drift() {
+        let rate = super::FrameRate::new(30_000, 1001);
+        assert_eq!(rate.duration_us(1), 33_366);
+        assert_eq!(rate.frame_start_us(1), 33_367);
+        for frame in [-123_456, -1, 0, 1, 123_456, 10_000_000] {
+            let start = rate.frame_start_us(frame);
+            assert_eq!(rate.frame_at(start), frame);
+            assert_eq!(rate.frame_at(start - 1), frame - 1);
+            assert_eq!(rate.nearest_frame(rate.nearest_us(frame)), frame);
+        }
+    }
 
     #[test]
     fn scale_rounds_instead_of_truncating() {

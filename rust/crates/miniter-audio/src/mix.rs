@@ -5,7 +5,7 @@ use miniter_domain::Project;
 use miniter_domain::clip::{ClipKind, speed_ramp_source_offset};
 use miniter_domain::filter::AudioFilter;
 use miniter_domain::keyframe::{KeyframeCurve, param};
-use miniter_domain::time::MediaDuration;
+use miniter_domain::time::{FrameRate, MediaDuration};
 
 use crate::decode::{DecodeAudioError, DecodedAudio, decode_audio_f32, decode_audio_f32_bytes};
 use crate::dsp;
@@ -178,79 +178,7 @@ fn mix_project_audio_internal(
         };
         let asset_samples: &[f32] = dsp_samples.as_deref().unwrap_or(&asset.samples);
 
-        let is_reversed = clip
-            .audio_filters
-            .iter()
-            .any(|f| matches!(f, AudioFilter::Reverse));
-
-        let ducking = clip.audio_filters.iter().find_map(|f| match f {
-            AudioFilter::Ducking { amount, release_ms } => Some((*amount, *release_ms)),
-            _ => None,
-        });
-        let release_frames = ducking
-            .map(|(_, release_ms)| {
-                micros_to_frames(release_ms.max(0) * 1_000, config.sample_rate).max(1)
-            })
-            .unwrap_or(1);
-        let mut duck_envelope = 0.0f32;
-
-        for dst_offset in 0..clip.timeline_len_frames {
-            let dst_frame = clip.timeline_start_frame + dst_offset;
-            // Speed 0 holds the source start frame for the whole clip (freeze).
-            let is_hold = clip.speed == 0.0;
-            let offset_frames = clip.source_offset_frames(dst_offset, config.sample_rate);
-            let src_pos = if is_hold {
-                (clip.source_start_frame as f64).clamp(0.0, asset_frames.saturating_sub(1) as f64)
-            } else if is_reversed {
-                source_end_frame as f64 - 1.0 - offset_frames
-            } else {
-                clip.source_start_frame as f64 + offset_frames
-            };
-
-            if !is_hold
-                && (src_pos >= source_end_frame as f64 || src_pos < clip.source_start_frame as f64)
-            {
-                break;
-            }
-
-            let fade_gain = calculate_fade_gain(
-                dst_offset,
-                clip.timeline_len_frames,
-                config.sample_rate,
-                &clip.audio_filters,
-            );
-            let duck_gain = match ducking {
-                Some((amount, _)) => {
-                    let level = frame_peak(&mixed, dst_frame, out_channels);
-                    let coeff = if level > duck_envelope {
-                        DUCK_ATTACK_COEFF
-                    } else {
-                        (1.0 / release_frames as f32).min(1.0)
-                    };
-                    duck_envelope += (level - duck_envelope) * coeff;
-                    (1.0 - amount.clamp(0.0, 1.0) * duck_envelope.clamp(0.0, 1.0)).clamp(0.0, 1.0)
-                }
-                None => 1.0,
-            };
-            let effective_gain = clip.gain * fade_gain * duck_gain;
-            let (pan_left, pan_right) = pan_gains(&clip.audio_filters, out_channels);
-
-            if effective_gain > 0.0 {
-                mixed_any = true;
-                mix_interpolated_frame(
-                    &mut mixed,
-                    dst_frame,
-                    asset_samples,
-                    asset_frames,
-                    out_channels,
-                    src_pos,
-                    effective_gain,
-                    pan_left,
-                    pan_right,
-                    clip.source_channel,
-                );
-            }
-        }
+        mixed_any |= mix_clip(&clip, asset_samples, config, 0, &mut mixed);
     }
 
     if !mixed_any {
@@ -405,103 +333,13 @@ impl RealtimeMixer {
         if frames == 0 {
             return;
         }
-        let win_end = start_frame.saturating_add(frames);
-
         for (index, clip) in self.scheduled.iter().enumerate() {
             let asset = self
                 .processed
                 .get(&index)
                 .or_else(|| self.cache.get(&clip.source_path));
             let Some(asset) = asset else { continue };
-            let asset_frames = asset.frames();
-            if asset_frames == 0 {
-                continue;
-            }
-            let source_end_frame = clip
-                .source_end_frame
-                .unwrap_or(asset_frames)
-                .min(asset_frames);
-            if clip.source_start_frame >= source_end_frame {
-                continue;
-            }
-
-            let clip_end_frame = clip.timeline_start_frame + clip.timeline_len_frames;
-            let overlap_start = clip.timeline_start_frame.max(start_frame);
-            let overlap_end = clip_end_frame.min(win_end);
-            if overlap_start >= overlap_end {
-                continue;
-            }
-
-            let is_reversed = clip
-                .audio_filters
-                .iter()
-                .any(|f| matches!(f, AudioFilter::Reverse));
-            let ducking = clip.audio_filters.iter().find_map(|f| match f {
-                AudioFilter::Ducking { amount, release_ms } => Some((*amount, *release_ms)),
-                _ => None,
-            });
-            let release_frames = ducking
-                .map(|(_, release_ms)| {
-                    micros_to_frames(release_ms.max(0) * 1_000, self.config.sample_rate).max(1)
-                })
-                .unwrap_or(1);
-            let mut duck_envelope = 0.0f32;
-            let (pan_left, pan_right) = pan_gains(&clip.audio_filters, out_channels);
-
-            for dst_frame in overlap_start..overlap_end {
-                let dst_offset = dst_frame - clip.timeline_start_frame;
-                let is_hold = clip.speed == 0.0;
-                let offset_frames = clip.source_offset_frames(dst_offset, self.config.sample_rate);
-                let src_pos = if is_hold {
-                    (clip.source_start_frame as f64)
-                        .clamp(0.0, asset_frames.saturating_sub(1) as f64)
-                } else if is_reversed {
-                    source_end_frame as f64 - 1.0 - offset_frames
-                } else {
-                    clip.source_start_frame as f64 + offset_frames
-                };
-                if !is_hold
-                    && (src_pos >= source_end_frame as f64
-                        || src_pos < clip.source_start_frame as f64)
-                {
-                    continue;
-                }
-                let fade_gain = calculate_fade_gain(
-                    dst_offset,
-                    clip.timeline_len_frames,
-                    self.config.sample_rate,
-                    &clip.audio_filters,
-                );
-                let duck_gain = match ducking {
-                    Some((amount, _)) => {
-                        let level = frame_peak(out, dst_frame - start_frame, out_channels);
-                        let coeff = if level > duck_envelope {
-                            DUCK_ATTACK_COEFF
-                        } else {
-                            (1.0 / release_frames as f32).min(1.0)
-                        };
-                        duck_envelope += (level - duck_envelope) * coeff;
-                        (1.0 - amount.clamp(0.0, 1.0) * duck_envelope.clamp(0.0, 1.0))
-                            .clamp(0.0, 1.0)
-                    }
-                    None => 1.0,
-                };
-                let effective_gain = clip.gain * fade_gain * duck_gain;
-                if effective_gain > 0.0 {
-                    mix_interpolated_frame(
-                        out,
-                        dst_frame - start_frame,
-                        &asset.samples,
-                        asset_frames,
-                        out_channels,
-                        src_pos,
-                        effective_gain,
-                        pan_left,
-                        pan_right,
-                        clip.source_channel,
-                    );
-                }
-            }
+            mix_clip(clip, &asset.samples, self.config, start_frame, out);
         }
 
         for sample in out.iter_mut() {
@@ -537,6 +375,108 @@ impl RealtimeMixer {
             f32::from_bits(self.peak_r_bits.swap(0, Relaxed)),
         )
     }
+}
+
+fn mix_clip(
+    clip: &ScheduledAudioClip,
+    samples: &[f32],
+    config: MixConfig,
+    start_frame: usize,
+    out: &mut [f32],
+) -> bool {
+    let out_channels = config.channels as usize;
+    let win_end = start_frame.saturating_add(out.len() / out_channels);
+    let mut mixed_any = false;
+    let asset_frames = samples.len() / out_channels;
+    if asset_frames == 0 {
+        return false;
+    }
+    let source_end_frame = clip
+        .source_end_frame
+        .unwrap_or(asset_frames)
+        .min(asset_frames);
+    if clip.source_start_frame >= source_end_frame {
+        return false;
+    }
+
+    let clip_end_frame = clip
+        .timeline_start_frame
+        .saturating_add(clip.timeline_len_frames);
+    let overlap_start = clip.timeline_start_frame.max(start_frame);
+    let overlap_end = clip_end_frame.min(win_end);
+    if overlap_start >= overlap_end {
+        return false;
+    }
+
+    let is_reversed = clip
+        .audio_filters
+        .iter()
+        .any(|f| matches!(f, AudioFilter::Reverse));
+    let ducking = clip.audio_filters.iter().find_map(|f| match f {
+        AudioFilter::Ducking { amount, release_ms } => Some((*amount, *release_ms)),
+        _ => None,
+    });
+    let release_frames = ducking
+        .map(|(_, release_ms)| {
+            micros_to_frames(release_ms.max(0) * 1_000, config.sample_rate).max(1)
+        })
+        .unwrap_or(1);
+    let mut duck_envelope = 0.0f32;
+    let (pan_left, pan_right) = pan_gains(&clip.audio_filters, out_channels);
+
+    for dst_frame in overlap_start..overlap_end {
+        let dst_offset = dst_frame - clip.timeline_start_frame;
+        let is_hold = clip.speed == 0.0;
+        let offset_frames = clip.source_offset_frames(dst_offset, config.sample_rate);
+        let src_pos = if is_hold {
+            (clip.source_start_frame as f64).clamp(0.0, asset_frames.saturating_sub(1) as f64)
+        } else if is_reversed {
+            source_end_frame as f64 - 1.0 - offset_frames
+        } else {
+            clip.source_start_frame as f64 + offset_frames
+        };
+        if !is_hold
+            && (src_pos >= source_end_frame as f64 || src_pos < clip.source_start_frame as f64)
+        {
+            continue;
+        }
+        let fade_gain = calculate_fade_gain(
+            dst_offset,
+            clip.timeline_len_frames,
+            config.sample_rate,
+            &clip.audio_filters,
+        );
+        let duck_gain = match ducking {
+            Some((amount, _)) => {
+                let level = frame_peak(out, dst_frame - start_frame, out_channels);
+                let coeff = if level > duck_envelope {
+                    DUCK_ATTACK_COEFF
+                } else {
+                    (1.0 / release_frames as f32).min(1.0)
+                };
+                duck_envelope += (level - duck_envelope) * coeff;
+                (1.0 - amount.clamp(0.0, 1.0) * duck_envelope.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        };
+        let effective_gain = clip.gain * fade_gain * duck_gain;
+        if effective_gain > 0.0 {
+            mixed_any = true;
+            mix_interpolated_frame(
+                out,
+                dst_frame - start_frame,
+                samples,
+                asset_frames,
+                out_channels,
+                src_pos,
+                effective_gain,
+                pan_left,
+                pan_right,
+                clip.source_channel,
+            );
+        }
+    }
+    mixed_any
 }
 
 fn decode_source_audio(
@@ -696,11 +636,14 @@ fn adapt_audio(mut audio: DecodedAudio, config: MixConfig) -> Result<DecodedAudi
 }
 
 pub fn micros_to_frames(micros: i64, sample_rate: u32) -> usize {
-    if micros <= 0 {
+    if micros <= 0 || sample_rate == 0 {
         return 0;
     }
 
-    (((micros as i128) * (sample_rate as i128) + 500_000) / 1_000_000) as usize
+    FrameRate::new(sample_rate.into(), 1)
+        .nearest_frame(micros)
+        .try_into()
+        .unwrap_or(usize::MAX)
 }
 
 pub fn frames_to_micros(frames: usize, sample_rate: u32) -> i64 {
@@ -708,7 +651,7 @@ pub fn frames_to_micros(frames: usize, sample_rate: u32) -> i64 {
         return 0;
     }
 
-    ((frames as i128 * 1_000_000 + (sample_rate as i128) / 2) / sample_rate as i128) as i64
+    FrameRate::new(sample_rate.into(), 1).nearest_us(frames.try_into().unwrap_or(i64::MAX))
 }
 
 impl ScheduledAudioClip {
