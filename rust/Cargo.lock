@@ -942,6 +942,8 @@ dependencies = [
  "block2",
  "coreaudio-rs",
  "dasp_sample",
+ "futures-channel",
+ "futures-util",
  "jni",
  "js-sys",
  "libc",
@@ -957,6 +959,8 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "windows",
  "windows-core",
@@ -978,15 +982,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ba106e844045ddc02c20768ac4b0b7cb45f2cc2ecbd833ac9f5dacb183c2055"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "crossbeam-channel"
-version = "0.5.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
-dependencies = [
- "crossbeam-utils",
 ]
 
 [[package]]
@@ -2526,14 +2521,17 @@ name = "miniter-audio"
 version = "0.1.35"
 dependencies = [
  "cpal",
- "crossbeam-channel",
  "log",
  "miniter-domain",
+ "muxfin",
+ "rtrb",
  "rubato",
  "rusty_mp3",
  "symphonia",
  "symphonia-adapter-oporus",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -2692,13 +2690,15 @@ dependencies = [
 [[package]]
 name = "muxfin"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5208b9d1950c2d106bebd1c150254d5d95d4eb700e8d114ea7ff31816b23dd7"
+source = "git+https://github.com/mlm-games/muxfin?rev=46fd9bc3a905acd984accd052f774e0be68b915d#46fd9bc3a905acd984accd052f774e0be68b915d"
 dependencies = [
  "bytes",
  "mkv-element",
+ "rediakit-bitstream",
  "serde",
  "serde_json",
+ "symphonia",
+ "thiserror 2.0.21",
  "web-time",
 ]
 
@@ -3856,15 +3856,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "realfft"
-version = "3.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
-dependencies = [
- "rustfft",
-]
-
-[[package]]
 name = "reassarus-core"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4053,6 +4044,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtrb"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
+
+[[package]]
 name = "rubato"
 version = "5.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4060,10 +4057,8 @@ checksum = "bea0c5a5abf647b38a9b1965cc00189af6a9988721a04e87a71c1721ea2ebff1"
 dependencies = [
  "audioadapter",
  "audioadapter-buffers",
- "num-complex",
  "num-integer",
  "num-traits",
- "realfft",
  "visibility",
  "windowfunctions",
 ]
@@ -4529,6 +4524,7 @@ dependencies = [
  "symphonia-codec-pcm",
  "symphonia-codec-vorbis",
  "symphonia-core",
+ "symphonia-format-caf",
  "symphonia-format-isomp4",
  "symphonia-format-mkv",
  "symphonia-format-ogg",
@@ -4657,6 +4653,17 @@ dependencies = [
  "num-complex",
  "rustfft",
  "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-caf"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab64327ee1920531c5bf86cf7e9cd1a599d57013ddc30691da62683cefc65191"
+dependencies = [
+ "log",
+ "symphonia-common 0.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "symphonia-core",
 ]
 
 [[package]]

@@ -95,15 +95,11 @@ impl AudioDecoder {
         let mut all_samples: Vec<i16> = Vec::new();
 
         loop {
-            let packet = match format.next_packet() {
+            let packet = match muxfin::demux::media::next_for_track(&mut *format, track_id) {
                 Ok(Some(p)) => p,
                 Ok(None) => break,
                 Err(e) => return Err(e.into()),
             };
-
-            if packet.track_id != track_id {
-                continue;
-            }
 
             let decoded = match decoder.decode(&packet) {
                 Ok(d) => d,

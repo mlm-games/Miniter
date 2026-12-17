@@ -1,0 +1,29 @@
+name: Media
+on:
+  push:
+    branches: [main]
+    paths: ["rust/**", ".github/workflows/media.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/media.yml"]
+concurrency:
+  group: media-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  playback:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo test --locked -p miniter-audio --no-default-features --features output,resample --lib
+      - run: cargo test --locked -p miniter-audio --all-features --lib
+      - run: cargo check --locked -p miniter-audio --all-features --target wasm32-unknown-unknown
+      - run: cargo test --locked -p miniter-media-native --lib

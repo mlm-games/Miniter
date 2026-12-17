@@ -7,8 +7,9 @@ repository.workspace = true
 description = "Audio decoding, probe, and mixing."
 
 [dependencies]
-miniter-domain.workspace = true
-symphonia = { workspace = true, features = [
+miniter-domain = { workspace = true, optional = true }
+muxfin = { workspace = true, optional = true }
+symphonia = { workspace = true, optional = true, features = [
     "aac",
     "alac",
     "flac",
@@ -19,14 +20,21 @@ symphonia = { workspace = true, features = [
     "ogg",
     "wav",
 ] }
-symphonia-adapter-oporus.workspace = true
-rusty_mp3.workspace = true
+symphonia-adapter-oporus = { workspace = true, optional = true }
+rusty_mp3 = { workspace = true, optional = true }
 thiserror.workspace = true
 log.workspace = true
-crossbeam-channel.workspace = true
+rtrb.workspace = true
 cpal = { workspace = true, optional = true }
 rubato = { workspace = true, optional = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { workspace = true, optional = true, features = ["wasm-bindgen", "audioworklet"] }
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { workspace = true, optional = true, features = ["Window", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode"] }
+
 [features]
-output = ["dep:cpal"]
+default = ["media"]
+media = ["resample", "dep:miniter-domain", "dep:muxfin", "dep:symphonia", "dep:symphonia-adapter-oporus", "dep:rusty_mp3"]
+output = ["dep:cpal", "dep:wasm-bindgen", "dep:web-sys"]
 resample = ["dep:rubato"]

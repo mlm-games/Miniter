@@ -84,15 +84,11 @@ fn extract_waveform_stream(
     let mut bucket_count: u64 = 0;
 
     loop {
-        let packet = match reader.next_packet() {
+        let packet = match muxfin::demux::media::next_for_track(&mut *reader, track_id) {
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(e) => return Err(e.into()),
         };
-
-        if packet.track_id != track_id {
-            continue;
-        }
 
         let decoded = decoder.decode(&packet)?;
 

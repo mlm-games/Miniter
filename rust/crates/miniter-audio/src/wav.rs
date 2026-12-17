@@ -20,6 +20,30 @@ pub fn write_pcm16_wav(
     channels: u16,
     samples: &[f32],
 ) -> Result<(), WavWriteError> {
+    write_wav(
+        || Ok(BufWriter::new(File::create(path)?)),
+        sample_rate,
+        channels,
+        samples,
+    )
+}
+
+pub fn encode_pcm16_wav(
+    sample_rate: u32,
+    channels: u16,
+    samples: &[f32],
+) -> Result<Vec<u8>, WavWriteError> {
+    let mut bytes = Vec::new();
+    write_wav(|| Ok(&mut bytes), sample_rate, channels, samples)?;
+    Ok(bytes)
+}
+
+fn write_wav<W: Write>(
+    writer: impl FnOnce() -> std::io::Result<W>,
+    sample_rate: u32,
+    channels: u16,
+    samples: &[f32],
+) -> Result<(), WavWriteError> {
     if sample_rate == 0 {
         return Err(WavWriteError::InvalidSampleRate);
     }
@@ -47,8 +71,7 @@ pub fn write_pcm16_wav(
         return Err(WavWriteError::FileTooLarge);
     }
 
-    let file = File::create(path)?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = writer()?;
 
     writer.write_all(b"RIFF")?;
     writer.write_all(&(riff_chunk_size as u32).to_le_bytes())?;

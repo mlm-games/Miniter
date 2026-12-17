@@ -9,7 +9,7 @@ use miniter_domain::time::MediaDuration;
 
 use crate::decode::{DecodeAudioError, DecodedAudio, decode_audio_f32, decode_audio_f32_bytes};
 use crate::dsp;
-use crate::util;
+use crate::playback::{ResampleError, StreamResampler};
 
 #[derive(Debug, Clone, Copy)]
 pub struct MixConfig {
@@ -35,6 +35,8 @@ pub struct MixedAudio {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioMixError {
+    #[error(transparent)]
+    Resample(#[from] ResampleError),
     #[error("Invalid output sample rate")]
     InvalidSampleRate,
     #[error("Invalid output channel count")]
@@ -124,7 +126,7 @@ fn mix_project_audio_internal(
     for clip in scheduled {
         if !cache.contains_key(&clip.source_path) {
             let cached = match decode_source_audio(&clip.source_path, source_map) {
-                Ok(decoded) => Some(adapt_audio(decoded, config)),
+                Ok(decoded) => Some(adapt_audio(decoded, config)?),
                 Err(DecodeAudioError::NoAudioTrack) => None,
                 Err(err) => return Err(AudioMixError::Decode(err)),
             };
@@ -329,7 +331,7 @@ impl RealtimeMixer {
             if !cache.contains_key(&clip.source_path) {
                 match decode_source_audio(&clip.source_path, source_map) {
                     Ok(decoded) => {
-                        cache.insert(clip.source_path.clone(), adapt_audio(decoded, config));
+                        cache.insert(clip.source_path.clone(), adapt_audio(decoded, config)?);
                     }
                     Err(DecodeAudioError::NoAudioTrack) => continue,
                     Err(err) => return Err(AudioMixError::Decode(err)),
@@ -392,8 +394,16 @@ impl RealtimeMixer {
     pub fn render_window(&self, start_frame: usize, frames: usize) -> Vec<f32> {
         let out_channels = self.config.channels as usize;
         let mut out = vec![0.0f32; frames.saturating_mul(out_channels)];
+        self.render_into(start_frame, &mut out);
+        out
+    }
+
+    pub fn render_into(&self, start_frame: usize, out: &mut [f32]) {
+        let out_channels = self.config.channels as usize;
+        let frames = out.len() / out_channels;
+        out.fill(0.0);
         if frames == 0 {
-            return out;
+            return;
         }
         let win_end = start_frame.saturating_add(frames);
 
@@ -443,14 +453,16 @@ impl RealtimeMixer {
                 let is_hold = clip.speed == 0.0;
                 let offset_frames = clip.source_offset_frames(dst_offset, self.config.sample_rate);
                 let src_pos = if is_hold {
-                    (clip.source_start_frame as f64).clamp(0.0, asset_frames.saturating_sub(1) as f64)
+                    (clip.source_start_frame as f64)
+                        .clamp(0.0, asset_frames.saturating_sub(1) as f64)
                 } else if is_reversed {
                     source_end_frame as f64 - 1.0 - offset_frames
                 } else {
                     clip.source_start_frame as f64 + offset_frames
                 };
                 if !is_hold
-                    && (src_pos >= source_end_frame as f64 || src_pos < clip.source_start_frame as f64)
+                    && (src_pos >= source_end_frame as f64
+                        || src_pos < clip.source_start_frame as f64)
                 {
                     continue;
                 }
@@ -462,21 +474,22 @@ impl RealtimeMixer {
                 );
                 let duck_gain = match ducking {
                     Some((amount, _)) => {
-                        let level = frame_peak(&out, dst_frame - start_frame, out_channels);
+                        let level = frame_peak(out, dst_frame - start_frame, out_channels);
                         let coeff = if level > duck_envelope {
                             DUCK_ATTACK_COEFF
                         } else {
                             (1.0 / release_frames as f32).min(1.0)
                         };
                         duck_envelope += (level - duck_envelope) * coeff;
-                        (1.0 - amount.clamp(0.0, 1.0) * duck_envelope.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+                        (1.0 - amount.clamp(0.0, 1.0) * duck_envelope.clamp(0.0, 1.0))
+                            .clamp(0.0, 1.0)
                     }
                     None => 1.0,
                 };
                 let effective_gain = clip.gain * fade_gain * duck_gain;
                 if effective_gain > 0.0 {
                     mix_interpolated_frame(
-                        &mut out,
+                        out,
                         dst_frame - start_frame,
                         &asset.samples,
                         asset_frames,
@@ -491,11 +504,10 @@ impl RealtimeMixer {
             }
         }
 
-        for sample in &mut out {
+        for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
         }
-        self.track_peaks(&out);
-        out
+        self.track_peaks(out);
     }
 
     fn track_peaks(&self, out: &[f32]) {
@@ -512,10 +524,8 @@ impl RealtimeMixer {
         if channels == 1 {
             peak[1] = peak[0];
         }
-        self.peak_l_bits
-            .fetch_max(peak[0].to_bits(), Relaxed);
-        self.peak_r_bits
-            .fetch_max(peak[1].to_bits(), Relaxed);
+        self.peak_l_bits.fetch_max(peak[0].to_bits(), Relaxed);
+        self.peak_r_bits.fetch_max(peak[1].to_bits(), Relaxed);
     }
 
     /// Per-channel peak magnitudes rendered since the last call (0.0..=1.0
@@ -671,29 +681,22 @@ fn apply_normalize(samples: &mut [f32]) {
     }
 }
 
-fn adapt_audio(mut audio: DecodedAudio, config: MixConfig) -> DecodedAudio {
-    let out_channels = config.channels.max(1);
-
-    if audio.channels != out_channels {
-        audio.samples =
-            convert_channels_interleaved(&audio.samples, audio.channels.max(1), out_channels);
-        audio.channels = out_channels;
-    }
-
-    if audio.sample_rate != config.sample_rate {
-        audio.samples = util::resample_linear_interleaved(
-            &audio.samples,
+fn adapt_audio(mut audio: DecodedAudio, config: MixConfig) -> Result<DecodedAudio, ResampleError> {
+    if audio.channels != config.channels || audio.sample_rate != config.sample_rate {
+        let mut converter = StreamResampler::new(
             audio.sample_rate,
             config.sample_rate,
-            audio.channels.max(1),
-        );
+            config.channels as usize,
+        )?;
+        audio.samples = converter.process(&audio.samples, audio.channels as usize)?;
+        audio.samples.extend(converter.flush()?);
+        audio.channels = config.channels;
         audio.sample_rate = config.sample_rate;
     }
-
-    audio
+    Ok(audio)
 }
 
-fn micros_to_frames(micros: i64, sample_rate: u32) -> usize {
+pub fn micros_to_frames(micros: i64, sample_rate: u32) -> usize {
     if micros <= 0 {
         return 0;
     }
@@ -701,7 +704,7 @@ fn micros_to_frames(micros: i64, sample_rate: u32) -> usize {
     (((micros as i128) * (sample_rate as i128) + 500_000) / 1_000_000) as usize
 }
 
-fn frames_to_micros(frames: usize, sample_rate: u32) -> i64 {
+pub fn frames_to_micros(frames: usize, sample_rate: u32) -> i64 {
     if sample_rate == 0 {
         return 0;
     }
@@ -726,52 +729,6 @@ impl ScheduledAudioClip {
         );
         micros_to_frames(offset_us.max(0), sample_rate) as f64
     }
-}
-
-fn convert_channels_interleaved(input: &[f32], in_channels: u16, out_channels: u16) -> Vec<f32> {
-    let in_channels = in_channels.max(1) as usize;
-    let out_channels = out_channels.max(1) as usize;
-
-    if in_channels == out_channels {
-        return input.to_vec();
-    }
-
-    let frames = input.len() / in_channels;
-    let mut out = Vec::with_capacity(frames * out_channels);
-
-    for frame in input.chunks(in_channels) {
-        match (in_channels, out_channels) {
-            (1, 2) => {
-                let s = frame[0];
-                out.push(s);
-                out.push(s);
-            }
-            (2, 1) => {
-                out.push((frame[0] + frame[1]) * 0.5);
-            }
-            (_, 1) => {
-                let sum = frame.iter().copied().sum::<f32>();
-                out.push(sum / in_channels as f32);
-            }
-            (1, _) => {
-                let s = frame[0];
-                for _ in 0..out_channels {
-                    out.push(s);
-                }
-            }
-            (_, 2) => {
-                out.push(frame[0]);
-                out.push(frame[1.min(in_channels - 1)]);
-            }
-            _ => {
-                for ch in 0..out_channels {
-                    out.push(frame[ch.min(in_channels - 1)]);
-                }
-            }
-        }
-    }
-
-    out
 }
 
 fn mix_interpolated_frame(
@@ -908,7 +865,10 @@ mod tests {
         let project = project_with(vec![audio_clip("tone.wav", 0, 1_000_000)]);
         let mixer = RealtimeMixer::new_with_source_map(
             &project,
-            MixConfig { sample_rate: 48_000, channels: 1 },
+            MixConfig {
+                sample_rate: 48_000,
+                channels: 1,
+            },
             Some(&map),
         )
         .unwrap();
@@ -935,7 +895,10 @@ mod tests {
         ]);
         let mixer = RealtimeMixer::new_with_source_map(
             &project,
-            MixConfig { sample_rate: 48_000, channels: 1 },
+            MixConfig {
+                sample_rate: 48_000,
+                channels: 1,
+            },
             Some(&map),
         )
         .unwrap();
@@ -960,20 +923,28 @@ mod tests {
         map.insert("tone.wav".to_string(), bytes);
         let mut project = Project::new("test");
         let mut a1 = Track::new(TrackKind::Audio, "A1");
-        a1.insert_clip(audio_clip("tone.wav", 0, 1_000_000)).unwrap();
+        a1.insert_clip(audio_clip("tone.wav", 0, 1_000_000))
+            .unwrap();
         let mut a2 = Track::new(TrackKind::Audio, "A2");
         a2.solo = true;
-        a2.insert_clip(audio_clip("tone.wav", 0, 1_000_000)).unwrap();
+        a2.insert_clip(audio_clip("tone.wav", 0, 1_000_000))
+            .unwrap();
         project.timeline.tracks.push(a1);
         project.timeline.tracks.push(a2);
         let mixed = mix_project_audio_with_source_map(
             &project,
-            MixConfig { sample_rate: 48_000, channels: 1 },
+            MixConfig {
+                sample_rate: 48_000,
+                channels: 1,
+            },
             &map,
         )
         .unwrap();
         let peak = mixed.samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
-        assert!(peak > 0.1 && peak < 0.3, "only the solo track sounds, peak {peak}");
+        assert!(
+            peak > 0.1 && peak < 0.3,
+            "only the solo track sounds, peak {peak}"
+        );
     }
 
     #[test]
@@ -988,7 +959,10 @@ mod tests {
         let project = project_with(vec![audio_clip("tone.wav", 0, 1_000_000)]);
         let mixer = RealtimeMixer::new_with_source_map(
             &project,
-            MixConfig { sample_rate: 48_000, channels: 1 },
+            MixConfig {
+                sample_rate: 48_000,
+                channels: 1,
+            },
             Some(&map),
         )
         .unwrap();
@@ -1136,12 +1110,18 @@ mod tests {
         let expect = &offline.samples[12_000 * 2..60_000 * 2];
         assert_eq!(joined.len(), expect.len());
         for (got, want) in joined.iter().zip(expect.iter()) {
-            assert!((got - want).abs() < 1e-6, "window render differs from offline mix");
+            assert!(
+                (got - want).abs() < 1e-6,
+                "window render differs from offline mix"
+            );
         }
 
         let tail = mixer.render_window(59_000, 4_000);
         assert_eq!(tail.len(), 8_000);
-        assert!(tail[2_000..].iter().all(|s| *s == 0.0), "silence after the clip ends");
+        assert!(
+            tail[2_000..].iter().all(|s| *s == 0.0),
+            "silence after the clip ends"
+        );
     }
 
     #[test]

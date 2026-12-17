@@ -111,15 +111,11 @@ fn decode_audio_stream(
     let mut samples = Vec::<f32>::new();
 
     loop {
-        let packet = match reader.next_packet() {
+        let packet = match muxfin::demux::media::next_for_track(&mut *reader, track_id) {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
             Err(e) => return Err(e.into()),
         };
-
-        if packet.track_id != track_id {
-            continue;
-        }
 
         let decoded = decoder.decode(&packet)?;
         let mut packet_samples = Vec::new();

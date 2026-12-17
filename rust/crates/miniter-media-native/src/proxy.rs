@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::decoders::session::VideoDecodeSession;
 use crate::encoder::{EncodedVideoOutput, VideoEncodeSession};
-use crate::export_shared::scale_rgba;
 use crate::frame::RgbaFrame;
 use crate::mux::{ContainerFormat, Mp4Muxer, VideoTrackCodecOut, extract_sps_pps};
 
@@ -24,6 +23,7 @@ use crate::mux::{ContainerFormat, Mp4Muxer, VideoTrackCodecOut, extract_sps_pps}
 /// build starting, so a cancel issued for one clip would be silently lost as
 /// soon as another clip began building.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// Invalidate any in-flight build so it stops and discards its partial output.
 pub fn cancel_generation() {
@@ -46,6 +46,8 @@ pub enum ProxyError {
     InvalidDimensions(u32, u32),
     #[error("proxy generation cancelled")]
     Cancelled,
+    #[error("decoder stalled before end of stream")]
+    Stalled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -87,19 +89,13 @@ pub fn proxy_target_size(width: u32, height: u32, max_dimension: u32) -> Option<
         return None;
     }
 
-    let scale = max_dimension as f64 / long_edge as f64;
-    let mut w = ((width as f64 * scale).round() as u32).max(2);
-    let mut h = ((height as f64 * scale).round() as u32).max(2);
-    if !w.is_multiple_of(2) {
-        w -= 1;
-    }
-    if !h.is_multiple_of(2) {
-        h -= 1;
-    }
-    if w < 2 || h < 2 {
-        return None;
-    }
-    Some((w, h))
+    Some(fit_dimensions(width, height, max_dimension))
+}
+
+fn fit_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
+    let scale = (limit as f64 / width.max(height) as f64).min(1.0);
+    let even = |n| ((n as f64 * scale).round() as u32).max(2) & !1;
+    (even(width), even(height))
 }
 
 /// `VideoEncodeSession` derives its GOP from fps with a 30-frame floor, so at
@@ -222,22 +218,65 @@ pub fn generate_proxy(
     hardware_acceleration: bool,
 ) -> Result<ProxyStats, ProxyError> {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    transcode(
+        source,
+        dest,
+        opts,
+        hardware_acceleration,
+        Some(generation),
+        |_| {},
+    )
+}
+
+pub fn generate_source_rate_proxy(
+    source: &Path,
+    dest: &Path,
+    opts: &ProxyOptions,
+    progress: impl FnMut(u32),
+) -> Result<ProxyStats, ProxyError> {
+    transcode(source, dest, opts, false, None, progress)
+}
+
+fn transcode(
+    source: &Path,
+    dest: &Path,
+    opts: &ProxyOptions,
+    hardware_acceleration: bool,
+    generation: Option<u64>,
+    mut progress: impl FnMut(u32),
+) -> Result<ProxyStats, ProxyError> {
+    let cancelled = || generation.is_some_and(|id| GENERATION.load(Ordering::SeqCst) != id);
     let mut session = VideoDecodeSession::open(source, hardware_acceleration)?;
-
-    let first = match session.next_frame()? {
-        Some(frame) => frame,
-        None => return Err(ProxyError::NoVideoStream),
+    let mut next_frame = || {
+        for _ in 0..10_000 {
+            if cancelled() {
+                return Err(ProxyError::Cancelled);
+            }
+            let frame = session.next_frame()?;
+            if frame.is_some() || session.is_eos() {
+                return Ok(frame);
+            }
+        }
+        Err(ProxyError::Stalled)
     };
-
-    let (width, height) = proxy_target_size(first.width, first.height, opts.max_dimension)
-        .ok_or(ProxyError::InvalidDimensions(first.width, first.height))?;
+    let first = next_frame()?.ok_or(ProxyError::NoVideoStream)?;
+    let (width, height) = if generation.is_some() {
+        proxy_target_size(first.width, first.height, opts.max_dimension)
+            .ok_or(ProxyError::InvalidDimensions(first.width, first.height))?
+    } else {
+        fit_dimensions(first.width, first.height, opts.max_dimension)
+    };
 
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
     // Unique per generation: two builds can never share a temp file, so a
     // slow build cannot rename a newer build's partial output into place.
-    let temp = dest.with_extension(format!("{generation}.part"));
+    let temp = dest.with_extension(format!(
+        "{}.{}.part",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::remove_file(&temp);
 
     let mut muxer: Option<Mp4Muxer<BufWriter<fs::File>>> = None;
@@ -247,26 +286,8 @@ pub fn generate_proxy(
     let frame_interval_us = (1_000_000.0 / opts.fps.max(1.0)) as i64;
 
     let run = || -> Result<ProxyStats, ProxyError> {
-        let pump = |frame: &RgbaFrame,
-                    encoder: &mut VideoEncodeSession,
-                    muxer: &mut Option<Mp4Muxer<BufWriter<fs::File>>>,
-                    frames: &mut u32|
-         -> Result<(), ProxyError> {
-            let scaled = RgbaFrame::new(
-                width,
-                height,
-                scale_rgba(
-                    &frame.data,
-                    frame.width as usize,
-                    frame.height as usize,
-                    width as usize,
-                    height as usize,
-                ),
-                frame.pts_us,
-            )
-            .ok_or(ProxyError::InvalidDimensions(width, height))?;
-
-            let output = encoder.encode_frame(&scaled)?;
+        let matrix = first.color_info.matrix;
+        let mut write = |output: EncodedVideoOutput| -> Result<(), ProxyError> {
             let EncodedVideoOutput::Sample {
                 bytes,
                 is_keyframe,
@@ -277,20 +298,20 @@ pub fn generate_proxy(
             };
 
             if muxer.is_none() {
-                extract_sps_pps(&bytes).ok_or(ProxyError::NoVideoStream)?;
+                let (sps, pps) = extract_sps_pps(&bytes).ok_or(ProxyError::NoVideoStream)?;
                 let writer = BufWriter::new(fs::File::create(&temp)?);
-                *muxer = Some(Mp4Muxer::new(
+                muxer = Some(Mp4Muxer::new(
                     writer,
                     width,
                     height,
                     opts.fps as f64,
-                    &[],
-                    &[],
+                    &sps,
+                    &pps,
                     ContainerFormat::Mp4,
                     None,
                     None,
                     VideoTrackCodecOut::H264,
-                    frame.color_info.matrix,
+                    matrix,
                 )?);
             }
 
@@ -298,47 +319,27 @@ pub fn generate_proxy(
                 .as_mut()
                 .expect("muxer created above")
                 .write_sample_at(pts_us.max(0) as u64, &bytes, is_keyframe)?;
-            *frames += 1;
+            frames += 1;
+            progress(frames);
             Ok(())
         };
 
-        pump(&first, &mut encoder, &mut muxer, &mut frames)?;
-        let mut next_emit_us = first.pts_us + frame_interval_us;
-
-        loop {
-            if GENERATION.load(Ordering::SeqCst) != generation {
-                return Err(ProxyError::Cancelled);
+        let mut next_emit_us = first.pts_us;
+        let mut next = Some(first);
+        while let Some(frame) = next {
+            if generation.is_none() || frame.pts_us >= next_emit_us {
+                next_emit_us = frame.pts_us.saturating_add(frame_interval_us);
+                let scaled = resize_frame(frame, width, height)?;
+                write(encoder.encode_frame(&scaled)?)?;
             }
-            match session.next_frame()? {
-                Some(frame) => {
-                    if frame.pts_us >= next_emit_us {
-                        pump(&frame, &mut encoder, &mut muxer, &mut frames)?;
-                        // Advance past every slot the decoder skipped so a long
-                        // frame gap does not queue a burst of back-to-back emits.
-                        next_emit_us = frame.pts_us + frame_interval_us;
-                    }
-                }
-                None if session.is_eos() => break,
-                None => {}
-            }
-        }
-
-        if GENERATION.load(Ordering::SeqCst) != generation {
-            return Err(ProxyError::Cancelled);
+            next = next_frame()?;
         }
 
         for output in encoder.finish() {
-            if let EncodedVideoOutput::Sample {
-                bytes,
-                is_keyframe,
-                pts_us,
-            } = output
-            {
-                if let Some(muxer) = muxer.as_mut() {
-                    muxer.write_sample_at(pts_us.max(0) as u64, &bytes, is_keyframe)?;
-                    frames += 1;
-                }
-            }
+            write(output)?;
+        }
+        if cancelled() {
+            return Err(ProxyError::Cancelled);
         }
 
         let mut m = muxer.ok_or(ProxyError::NoVideoStream)?;
@@ -368,6 +369,22 @@ pub fn generate_proxy(
             Err(e)
         }
     }
+}
+
+fn resize_frame(frame: RgbaFrame, width: u32, height: u32) -> Result<RgbaFrame, ProxyError> {
+    if (width, height) == (frame.width, frame.height) {
+        return Ok(frame);
+    }
+    let src = image::RgbaImage::from_raw(frame.width, frame.height, frame.data)
+        .ok_or(ProxyError::InvalidDimensions(frame.width, frame.height))?;
+    let data = image::imageops::resize(&src, width, height, image::imageops::FilterType::Triangle);
+    Ok(RgbaFrame {
+        width,
+        height,
+        data: data.into_raw(),
+        pts_us: frame.pts_us,
+        color_info: frame.color_info,
+    })
 }
 
 /// Deterministic cache location for a source's proxy.

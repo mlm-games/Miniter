@@ -40,16 +40,18 @@ fn build(bytes: Vec<u8>) -> Result<Separator, String> {
         .map_err(|e| e.to_string())?;
     let model = model.into_optimized().map_err(|e| e.to_string())?;
     let plan = SimplePlan::new(model).map_err(|e| e.to_string())?;
-    Ok(Separator(Box::new(move |input: &[f32; 2 * SEGMENT_SAMPLES]| {
-        let tensor = Tensor::from_shape(&[1, 2, SEGMENT_SAMPLES], input).ok()?;
-        let outputs = plan.run([tensor.into()].into_iter().collect()).ok()?;
-        let out = outputs[0].cast_to::<f32>().ok()?;
-        let view = out.view();
-        let data = view.as_slice::<f32>().ok()?;
-        let plane = 2 * SEGMENT_SAMPLES;
-        data.get(VOCALS_INDEX * plane..(VOCALS_INDEX + 1) * plane)
-            .map(<[f32]>::to_vec)
-    })))
+    Ok(Separator(Box::new(
+        move |input: &[f32; 2 * SEGMENT_SAMPLES]| {
+            let tensor = Tensor::from_shape(&[1, 2, SEGMENT_SAMPLES], input).ok()?;
+            let outputs = plan.run([tensor.into()].into_iter().collect()).ok()?;
+            let out = outputs[0].cast_to::<f32>().ok()?;
+            let view = out.view();
+            let data = view.as_slice::<f32>().ok()?;
+            let plane = 2 * SEGMENT_SAMPLES;
+            data.get(VOCALS_INDEX * plane..(VOCALS_INDEX + 1) * plane)
+                .map(<[f32]>::to_vec)
+        },
+    )))
 }
 
 fn hann_window() -> Vec<f32> {
@@ -59,28 +61,6 @@ fn hann_window() -> Vec<f32> {
             0.5 - 0.5 * (std::f32::consts::TAU * t).cos()
         })
         .collect()
-}
-
-fn resampled(input: &[f32], channels: usize, in_rate: u32, out_rate: u32) -> Vec<f32> {
-    if in_rate == out_rate {
-        return input.to_vec();
-    }
-    let frames = input.len() / channels;
-    let out_frames = (frames as u64 * out_rate as u64 / in_rate as u64) as usize;
-    let ratio = in_rate as f64 / out_rate as f64;
-    let mut out = vec![0.0f32; out_frames * channels];
-    for i in 0..out_frames {
-        let src = i as f64 * ratio;
-        let i0 = src.floor() as usize;
-        let frac = (src - i0 as f64) as f32;
-        let i1 = (i0 + 1).min(frames.saturating_sub(1));
-        for c in 0..channels {
-            let a = input.get(i0 * channels + c).copied().unwrap_or(0.0);
-            let b = input.get(i1 * channels + c).copied().unwrap_or(a);
-            out[i * channels + c] = a + (b - a) * frac;
-        }
-    }
-    out
 }
 
 fn separate_stereo(left: &[f32], right: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
@@ -128,7 +108,9 @@ pub fn separate_vocals(samples: &[f32], channels: usize, sample_rate: u32) -> Op
     if !voice_model_ready() || channels == 0 {
         return None;
     }
-    let input = resampled(samples, channels, sample_rate, 44_100);
+    let input =
+        miniter_audio::playback::resample_interleaved(samples, sample_rate, 44_100, channels)
+            .ok()?;
     let frames = input.len() / channels;
     if frames == 0 {
         return Some(Vec::new());
@@ -150,5 +132,8 @@ pub fn separate_vocals(samples: &[f32], channels: usize, sample_rate: u32) -> Op
             out[i * channels + c] = input[i * channels + c];
         }
     }
-    Some(resampled(&out, channels, 44_100, sample_rate))
+    let mut result =
+        miniter_audio::playback::resample_interleaved(&out, 44_100, sample_rate, channels).ok()?;
+    result.truncate(samples.len());
+    Some(result)
 }

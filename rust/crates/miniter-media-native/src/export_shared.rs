@@ -4,7 +4,7 @@ use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{PixelType, Resizer};
 use fontdue::{Font, FontSettings};
 use miniter_audio::mix::MixedAudio;
-use miniter_audio::util;
+
 use miniter_domain::Project;
 use miniter_domain::filter::{BlurKind, MosaicKind, VideoFilter};
 use miniter_domain::mask::{
@@ -2792,7 +2792,13 @@ pub(crate) fn encode_opus(
         if mixed.sample_rate == 0 {
             return Err("Unsupported sample rate: 0".to_string());
         }
-        util::resample_linear_interleaved(&mixed.samples, mixed.sample_rate, sample_rate, channels)
+        miniter_audio::playback::resample_interleaved(
+            &mixed.samples,
+            mixed.sample_rate,
+            sample_rate,
+            channels as usize,
+        )
+        .map_err(|e| e.to_string())?
     };
 
     let mut encoder =

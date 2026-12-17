@@ -80,6 +80,8 @@ impl BeatTrack {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BeatDetectError {
+    #[error(transparent)]
+    Resample(#[from] crate::playback::ResampleError),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("No audio track found")]
@@ -155,14 +157,11 @@ fn detect_beats_stream(
 
     let mut mono = Vec::new();
     loop {
-        let packet = match reader.next_packet() {
+        let packet = match muxfin::demux::media::next_for_track(&mut *reader, track_id) {
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(e) => return Err(e.into()),
         };
-        if packet.track_id != track_id {
-            continue;
-        }
         let decoded = decoder.decode(&packet)?;
         let mut interleaved: Vec<f32> = Vec::new();
         decoded.copy_to_vec_interleaved(&mut interleaved);
@@ -176,7 +175,7 @@ fn detect_beats_stream(
     }
 
     let mono = if src_rate != analysis_rate && !mono.is_empty() {
-        util::resample_linear_interleaved(&mono, src_rate, analysis_rate, 1)
+        crate::playback::resample_interleaved(&mono, src_rate, analysis_rate, 1)?
     } else {
         mono
     };
