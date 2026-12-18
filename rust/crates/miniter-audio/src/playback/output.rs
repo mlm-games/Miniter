@@ -215,3 +215,18 @@ pub fn open_output(
 ) -> Result<OutputStream, OutputError> {
     OutputDevice::select(None, None)?.open_queue(rx, gain, clock, Arc::new(AtomicBool::new(true)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn twenty_four_bit_conversion_keeps_the_full_range() {
+        assert_eq!(cpal::I24::from_f32(-1.0).inner(), -8_388_608);
+        assert_eq!(cpal::I24::from_f32(0.0).inner(), 0);
+        assert_eq!(cpal::I24::from_f32(1.0).inner(), 8_388_607);
+        assert_eq!(cpal::U24::from_f32(-1.0).inner(), 0);
+        assert_eq!(cpal::U24::from_f32(0.0).inner(), 8_388_608);
+        assert_eq!(cpal::U24::from_f32(1.0).inner(), 16_777_215);
+    }
+}
